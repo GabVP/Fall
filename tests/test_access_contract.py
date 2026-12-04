@@ -214,6 +214,29 @@ async def test_me_and_logout_preserve_other_session(session_database, client):
         assert connection.scalar(text("SELECT count(*) FROM sessions WHERE revoked_at IS NOT NULL")) == 1
 
 
+async def test_revoked_token_is_rejected_by_new_api_instance(session_database, client):
+    _, user_id, _ = session_database
+    login = await client.post("/v1/sessions", json={"login": _LOGIN, "password": _PASSWORD})
+    assert login.status_code == 200
+    token = login.json()["access_token"]
+    headers = {"Authorization": f"Bearer {token}"}
+
+    identified = await client.get("/v1/me", headers=headers)
+    assert identified.status_code == 200
+    assert identified.json() == {"user_id": str(user_id)}
+    assert (await client.delete("/v1/sessions/current", headers=headers)).status_code == 204
+
+    restarted_app = create_app(Settings(Environment.TEST))
+    async with AsyncClient(transport=ASGITransport(restarted_app), base_url="http://test") as restarted:
+        rejected = await restarted.get("/v1/me", headers=headers)
+
+    assert rejected.status_code == 401
+    assert rejected.headers["WWW-Authenticate"] == "Bearer"
+    assert rejected.json()["error"]["code"] == "AUTHENTICATION_REQUIRED"
+    assert rejected.json()["error"]["request_id"] == rejected.headers["X-Request-ID"]
+    assert token not in rejected.text
+
+
 @pytest.mark.parametrize("method,path", [("GET", "/v1/me"), ("DELETE", "/v1/sessions/current")])
 @pytest.mark.parametrize("headers", [{}, {"Authorization": "Bearer malformed"}])
 async def test_access_endpoints_reject_invalid_session(client, method, path, headers):
