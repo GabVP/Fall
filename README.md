@@ -4,7 +4,7 @@ Aplicação pessoal para centralizar, analisar e visualizar as finanças do usu�
 
 ## Backend: estado atual
 
-Este repositório contém a API FastAPI com login e emissão de sessão, a base executável do worker e a configuração local do PostgreSQL. Ainda não há rotas financeiras, tarefas agendadas ou integração com provedores. As regras de produto e os tickets permanecem fora deste repositório, no diretório pai do workspace original.
+Este repositório contém a API FastAPI com login, identificação e encerramento de sessão, a base executável do worker e a configuração local do PostgreSQL. Ainda não há rotas financeiras, tarefas agendadas ou integração com provedores. As regras de produto e os tickets permanecem fora deste repositório, no diretório pai do workspace original.
 
 ## Pré-requisitos e instalação
 
@@ -140,6 +140,46 @@ uv run --locked fall-worker
 
 A API de desenvolvimento expõe o esquema autenticado em `http://127.0.0.1:8000/openapi.json`. O worker permanece ativo sem tarefas registradas; encerre os processos com `Ctrl+C`.
 
+### Reproduzir o acesso em banco descartável
+
+Em uma cópia limpa, instale pelo lock e inicie somente o banco de teste do Compose. No PowerShell, na raiz do repositório:
+
+```powershell
+uv sync --locked
+docker compose --profile test up -d --wait postgres-test
+$env:FALL_ENVIRONMENT = "test"
+$env:FALL_TEST_DATABASE_URL = "postgresql+psycopg://fall_local:fall_local_only@127.0.0.1:55433/fall_test"
+uv run --locked alembic upgrade head
+uv run --locked alembic downgrade base
+uv run --locked alembic upgrade head
+uv run --locked alembic current
+uv run --locked fall-provision-user --login usuario-exemplo
+```
+
+Confirme `0002_access (head)` antes do provisionamento. O `downgrade base` remove as tabelas e os dados de acesso; execute este ciclo somente no banco descartável. O provisionamento pede senha e confirmação sem eco. Para iniciar a API e o worker em terminais separados, defina `FALL_ENVIRONMENT=test` em ambos e `FALL_TEST_DATABASE_URL` no terminal da API, depois use os comandos da seção anterior. O worker não exige a URL nem uma sessão humana para iniciar.
+
+No terceiro terminal PowerShell, use o cliente HTTP abaixo. `Get-Credential` pede a senha sem colocá-la na linha de comando; as variáveis que contêm a senha e o token não são impressas. Substitua o login de exemplo pelo usado no provisionamento.
+
+```powershell
+$baseUrl = "http://127.0.0.1:8000"
+$credential = Get-Credential -UserName usuario-exemplo
+$loginBody = @{
+    login = $credential.UserName
+    password = $credential.GetNetworkCredential().Password
+} | ConvertTo-Json
+$grant = Invoke-RestMethod "$baseUrl/v1/sessions" -Method Post -ContentType "application/json" -Body $loginBody
+Remove-Variable credential, loginBody
+$headers = @{ Authorization = "Bearer $($grant.access_token)" }
+Invoke-RestMethod "$baseUrl/v1/me" -Headers $headers
+$logout = Invoke-WebRequest "$baseUrl/v1/sessions/current" -Method Delete -Headers $headers
+$logout.StatusCode
+$rejected = Invoke-WebRequest "$baseUrl/v1/me" -Headers $headers -SkipHttpErrorCheck
+$rejected.StatusCode
+Remove-Variable grant, headers
+```
+
+O login retorna `200` com `access_token`, `token_type` e `absolute_expires_at`; `/me` retorna `200` e apenas `user_id`; logout retorna `204`; a tentativa com o token revogado retorna `401 AUTHENTICATION_REQUIRED`. O token só é entregue na resposta de login. `GET /health` e `POST /v1/sessions` são as únicas operações públicas; a documentação habilitada também exige Bearer. Cada requisição autenticada válida renova somente a janela de inatividade de 15 minutos. A sessão termina no limite de oito horas desde o login, mesmo com atividade, e não há refresh token. Após expiração, entre novamente com senha. `[A DEFINIR: recuperação de conta e política de MFA]`.
+
 `GET /health` é público nos quatro perfis e responde `200` com `{"status":"ok"}`. O resultado indica que o processo da API responde a requisições.
 
 A API e o worker emitem logs operacionais JSON em `stderr`. Os campos comuns são `timestamp` em UTC, `level`, `component` e `event`. Eventos de inicialização incluem o nome do perfil. Mensagens de bibliotecas são representadas pelo evento `runtime_event` com seu nível. A saída omite texto livre, argumentos, cabeçalhos, URLs, corpos e tracebacks. Falhas de configuração na inicialização exibem a mensagem segura do validador.
@@ -171,6 +211,8 @@ export FALL_ENVIRONMENT=test
 ```sh
 uv run --locked pytest
 ```
+
+Para o aceite integrado, inicie `postgres-test`, configure `FALL_TEST_DATABASE_URL` e execute `uv run --locked pytest -rs`. Confira o resumo: testes de banco ignorados não comprovam o aceite.
 
 Os testes de configuração, API, worker, portas e convenções de domínio rodam sem PostgreSQL. Os testes de migrações e de roundtrip dos tipos exigem o serviço `postgres-test` ativo e `FALL_TEST_DATABASE_URL` definida como no exemplo acima; sem essa variável, esses testes são marcados como ignorados. Uma URL definida com banco indisponível causa falha. O usuário do banco de teste precisa de permissão para criar e remover bancos temporários (disponível no Compose local). Nenhum teste depende de contas bancárias ou dados financeiros reais.
 
