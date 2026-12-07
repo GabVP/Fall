@@ -13,6 +13,7 @@ from starlette.types import ASGIApp
 from fall.api.access import router as access_router
 from fall.api.authentication import RequireSession
 from fall.api.correlation import RequestCorrelation
+from fall.api.connection_association import router as connection_association_router
 from fall.api.connections import router as connections_router
 from fall.api.errors import (
     http_exception_response,
@@ -64,6 +65,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.add_middleware(RequireSession)
     app.include_router(access_router)
     app.include_router(connections_router)
+    app.include_router(connection_association_router)
 
     @app.get("/health")
     async def health() -> dict[str, str]:
