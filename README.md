@@ -4,7 +4,7 @@ Aplicação pessoal para centralizar, analisar e visualizar as finanças do usu�
 
 ## Backend: estado atual
 
-Este repositório contém a API FastAPI com login, identificação e encerramento de sessão, a base executável do worker e a configuração local do PostgreSQL. Ainda não há rotas financeiras, tarefas agendadas ou integração com provedores. As regras de produto e os tickets permanecem fora deste repositório, no diretório pai do workspace original.
+Este repositório contém a API FastAPI com login, identificação e encerramento de sessão, os endpoints autenticados de Connect Token e associação Pluggy, um adaptador server-to-server e a base executável do worker. Esta etapa prepara a alimentação da planilha, sem criar o app web. A página `/admin/connections` e o Widget ficam para o escopo futuro do app, ainda inexistente; não há ainda rotas de dados financeiros nem tarefas agendadas. As regras de produto e os tickets permanecem fora deste repositório, no diretório pai do workspace original.
 
 ## Pré-requisitos e instalação
 
@@ -31,11 +31,15 @@ Defina `FALL_ENVIRONMENT` antes de iniciar cada processo. Os valores aceitos sã
 | `staging` | Disponível para validação de contrato | Desabilitado | Desabilitado |
 | `production` | Desabilitado | Desabilitado | Desabilitado |
 
-API e worker exigem o perfil para iniciar. A URL PostgreSQL correspondente é obrigatória nos comandos de migração, no login e na validação de uma sessão com token bem formado. Saúde não abre conexão ao banco. A documentação disponível exige sessão e, portanto, valida a sessão no banco; documentação desabilitada permanece indisponível mesmo com sessão válida. Credenciais de integrações serão exigidas nos módulos que as utilizarem.
+API e worker exigem o perfil para iniciar. A URL PostgreSQL correspondente é obrigatória nos comandos de migração, no login e na validação de uma sessão com token bem formado; as rotas de conexão também exigem o banco para persistir o item validado. Saúde não abre conexão ao banco. A documentação disponível exige sessão e, portanto, valida a sessão no banco; documentação desabilitada permanece indisponível mesmo com sessão válida.
+
+### Credenciais de servidor da Pluggy
+
+Defina `FALL_PLUGGY_CLIENT_ID` e `FALL_PLUGGY_CLIENT_SECRET` no ambiente do processo que utilizar a integração. O adaptador exige ambos antes de chamar a Pluggy e não inclui seus valores em erros ou representações de configuração. `.env.example` contém apenas nomes comentados e não é carregado automaticamente. Não grave credenciais reais no repositório.
 
 ## Contratos de acesso
 
-`fall.api.access` expõe `POST /v1/sessions` e define os formatos de credenciais, emissão de sessão e identificação do usuário. `fall.application.access` define as portas de usuário, sessão, hash de senha e material de sessão. `fall.application.sessions.create_session` autentica o usuário ativo e cria uma sessão usando essas portas e `Clock`, sem depender do transporte ou do PostgreSQL.
+`fall.api.access` expõe `POST /v1/sessions` e define os formatos de credenciais, emissão de sessão e identificação do usuário. `fall.application.access` define as portas de usuário, sessão, hash de senha e material de sessão. `fall.application.sessions.create_session` autentica o usuário ativo e cria uma sessão usando essas portas e `Clock`, sem depender do transporte ou do PostgreSQL. `POST /v1/connections/connect-token` deriva a identidade da sessão autenticada; `POST /v1/connections` consulta o item na Pluggy e persiste somente após validar proprietário, Conector 200 e estado final.
 
 Após provisionar o usuário e aplicar as migrações, envie JSON com exatamente `login` e `password`, ambos strings não vazias. O login tem até 128 caracteres, rejeita NUL e preserva maiúsculas e espaços, assim como a senha. O sucesso retorna `200`, `Cache-Control: no-store` e somente `access_token`, `token_type: "Bearer"` e `absolute_expires_at` em UTC, oito horas após o login. O servidor gera 32 bytes aleatórios em Base64URL e persiste somente o resumo SHA-256 do token, sem chave de assinatura. O token completo é entregue somente nessa resposta.
 
@@ -55,7 +59,7 @@ Para consultar `/openapi.json`, envie o cabeçalho Bearer com um cliente HTTP; p
 
 ## Provisionar o usuário
 
-Depois de instalar as dependências e aplicar a migração `0002_access`, use o mesmo `FALL_ENVIRONMENT` e a URL PostgreSQL correspondente. Em um terminal interativo, execute o comando com seu login no lugar de `usuario-exemplo`.
+Depois de instalar as dependências e aplicar as migrações até `0003_pluggy_connections`, use o mesmo `FALL_ENVIRONMENT` e a URL PostgreSQL correspondente. Em um terminal interativo, execute o comando com seu login no lugar de `usuario-exemplo`.
 
 ```sh
 uv run --locked fall-provision-user --login usuario-exemplo
@@ -85,19 +89,19 @@ Para teste, use `FALL_ENVIRONMENT=test` e `FALL_TEST_DATABASE_URL` apontando par
 
 ## Migrações
 
-Alembic usa o perfil em `FALL_ENVIRONMENT` e a URL correspondente. A revisão `0001_baseline` registra o histórico inicial. A revisão `0002_access` cria `users` e `sessions`. Com o banco local de desenvolvimento ativo e suas variáveis definidas:
+Alembic usa o perfil em `FALL_ENVIRONMENT` e a URL correspondente. A revisão `0001_baseline` registra o histórico inicial. A revisão `0002_access` cria `users` e `sessions`; `0003_pluggy_connections` cria as associações verificadas a itens Pluggy. Com o banco local de desenvolvimento ativo e suas variáveis definidas:
 
 ```sh
 uv run --locked alembic upgrade head
 uv run --locked alembic current
 ```
 
-Para conferir reversão em um banco descartável, use `uv run --locked alembic downgrade 0001_baseline` e depois `uv run --locked alembic upgrade head`. O downgrade remove os dados de `sessions` e `users` junto com suas tabelas. Os testes usam bancos temporários no servidor de teste e cobrem reversão, reaplicação, integridade e criação concorrente. Em PowerShell:
+Para conferir reversão em um banco descartável, use `uv run --locked alembic downgrade 0001_baseline` e depois `uv run --locked alembic upgrade head`. O downgrade remove os dados de `pluggy_connections`, `sessions` e `users` junto com suas tabelas. Os testes usam bancos temporários no servidor de teste e cobrem reversão, reaplicação, integridade e criação concorrente de usuários e associações. Em PowerShell:
 
 ```powershell
 $env:FALL_ENVIRONMENT = "test"
 $env:FALL_TEST_DATABASE_URL = "postgresql+psycopg://fall_local:fall_local_only@127.0.0.1:55433/fall_test"
-uv run --locked pytest tests/test_migrations.py tests/test_access_persistence.py
+uv run --locked pytest tests/test_migrations.py tests/test_access_persistence.py tests/test_connection_persistence.py
 ```
 
 Novas revisões podem ser criadas com `uv run --locked alembic revision -m "descrição"`; o template fornece `upgrade` e `downgrade` para edição e revisão. A configuração não fornece metadados de entidades nem geração automática de tabelas neste estágio. A resolução do diretório de migrações usa a localização do `alembic.ini`.
@@ -156,7 +160,7 @@ uv run --locked alembic current
 uv run --locked fall-provision-user --login usuario-exemplo
 ```
 
-Confirme `0002_access (head)` antes do provisionamento. O `downgrade base` remove as tabelas e os dados de acesso; execute este ciclo somente no banco descartável. O provisionamento pede senha e confirmação sem eco. Para iniciar a API e o worker em terminais separados, defina `FALL_ENVIRONMENT=test` em ambos e `FALL_TEST_DATABASE_URL` no terminal da API, depois use os comandos da seção anterior. O worker não exige a URL nem uma sessão humana para iniciar.
+Confirme `0003_pluggy_connections (head)` antes do provisionamento. O `downgrade base` remove as tabelas e os dados de acesso/conexão; execute este ciclo somente no banco descartável. O provisionamento pede senha e confirmação sem eco. Para iniciar a API e o worker em terminais separados, defina `FALL_ENVIRONMENT=test` em ambos e `FALL_TEST_DATABASE_URL` no terminal da API, depois use os comandos da seção anterior. O worker não exige a URL nem uma sessão humana para iniciar.
 
 No terceiro terminal PowerShell, use o cliente HTTP abaixo. `Get-Credential` pede a senha sem colocá-la na linha de comando; as variáveis que contêm a senha e o token não são impressas. Substitua o login de exemplo pelo usado no provisionamento.
 

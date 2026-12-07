@@ -1,7 +1,9 @@
 """Contratos mínimos consumidos pelos casos de uso, sem dependência de adaptadores."""
 
+from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Protocol, TypeVar
+from uuid import UUID
 
 
 Key = TypeVar("Key", contravariant=True)
@@ -25,3 +27,35 @@ class Clock(Protocol):
     """Fornece um instante consciente de fuso, em UTC."""
 
     def now(self) -> datetime: ...
+
+
+@dataclass(frozen=True)
+class WidgetLaunchToken:
+    """Credencial temporária que a página entrega diretamente ao Widget."""
+
+    value: str = field(repr=False)
+    expires_at: datetime
+
+
+class WidgetTokenIssuer(Protocol):
+    """Emite credencial de Widget vinculada ao proprietário autenticado."""
+
+    def issue_for(self, user_id: UUID) -> WidgetLaunchToken: ...
+
+
+@dataclass(frozen=True)
+class ProviderItem:
+    """Prova mínima do item retornada por uma leitura autenticada do provedor."""
+
+    item_id: UUID = field(repr=False)
+    connector_id: int
+    client_user_id: str | None = field(repr=False)
+    is_sandbox: bool
+    status: str
+    execution_status: str
+
+
+class ProviderItemReader(Protocol):
+    """Consulta um item externo conhecido sem expor o payload ao caso de uso."""
+
+    def get_item(self, item_id: UUID) -> ProviderItem: ...

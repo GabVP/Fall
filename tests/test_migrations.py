@@ -46,7 +46,8 @@ def test_access_revision_round_trip_preserves_unrelated_data(
             command.upgrade(config, "head")
             with engine.connect() as connection:
                 assert set(inspect(connection).get_table_names()) == {
-                    "alembic_version", "migration_probe", "sessions", "users"
+                    "alembic_version", "migration_probe", "pluggy_connections",
+                    "sessions", "users"
                 }
                 assert connection.scalar(text("SELECT note FROM migration_probe")) == "synthetic"
 
