@@ -18,6 +18,7 @@ from fall.application.connections import (
     ConnectionStatus,
     PluggyConnection,
 )
+from fall.application.ownership import OwnerScope
 from fall.persistence.access import PostgresUserRepository
 from fall.persistence.connections import PostgresConnectionRepository
 from fall.persistence.database import create_database_engine
@@ -163,3 +164,18 @@ def test_persistence_hides_foreign_key_failure(connection_database) -> None:
         PostgresConnectionRepository(connection_database).associate(connection)
 
     assert failure.value.__context__ is None
+
+
+def test_queries_are_limited_to_the_requested_owner(connection_database) -> None:
+    first_user = _user(connection_database)
+    first_connection = _connection(first_user, uuid4())
+    repository = PostgresConnectionRepository(connection_database)
+    repository.associate(first_connection)
+    second_user = _replace_active_user(connection_database, first_user)
+    second_connection = _connection(second_user, uuid4())
+    repository.associate(second_connection)
+
+    assert repository.list_for_owner(OwnerScope(first_user)) == [first_connection]
+    assert repository.list_for_owner(OwnerScope(second_user)) == [second_connection]
+    assert repository.get_for_owner(first_connection.id, OwnerScope(first_user)) == first_connection
+    assert repository.get_for_owner(first_connection.id, OwnerScope(second_user)) is None

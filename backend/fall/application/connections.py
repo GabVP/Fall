@@ -6,6 +6,7 @@ from enum import StrEnum
 from typing import Protocol
 from uuid import UUID, uuid4
 
+from fall.application.ownership import OwnerScope
 from fall.application.ports import Clock, ProviderItemReader
 from fall.domain.time import as_utc
 
@@ -35,6 +36,12 @@ class ConnectionRepository(Protocol):
     """Persiste uma associação já verificada, respeitando unicidade do item."""
 
     def associate(self, connection: PluggyConnection) -> None: ...
+
+    def list_for_owner(self, owner: OwnerScope) -> list[PluggyConnection]: ...
+
+    def get_for_owner(
+        self, connection_id: UUID, owner: OwnerScope
+    ) -> PluggyConnection | None: ...
 
 
 class ConnectionAlreadyAssociated(RuntimeError):
@@ -93,3 +100,20 @@ def register_connection(
     )
     connections.associate(connection)
     return connection
+
+
+def list_connections_for_owner(
+    owner: OwnerScope, *, connections: ConnectionRepository
+) -> list[PluggyConnection]:
+    """Lista somente associações pertencentes ao usuário autenticado."""
+    return connections.list_for_owner(owner)
+
+
+def get_connection_for_owner(
+    connection_id: UUID,
+    owner: OwnerScope,
+    *,
+    connections: ConnectionRepository,
+) -> PluggyConnection | None:
+    """Obtém uma associação no escopo do proprietário, sem revelar terceiros."""
+    return connections.get_for_owner(connection_id, owner)
