@@ -6,6 +6,7 @@ from enum import StrEnum
 from typing import Protocol
 from uuid import UUID, uuid4
 
+from fall.application.ownership import OwnerScope
 from fall.application.ports import Clock, ProviderItemReader
 from fall.domain.time import as_utc
 
@@ -36,6 +37,20 @@ class ConnectionRepository(Protocol):
 
     def associate(self, connection: PluggyConnection) -> None: ...
 
+    def list_for_owner(self, owner: OwnerScope) -> list[PluggyConnection]: ...
+
+    def get_for_owner(
+        self, connection_id: UUID, owner: OwnerScope
+    ) -> PluggyConnection | None: ...
+
+    def set_status_for_owner(
+        self,
+        connection_id: UUID,
+        owner: OwnerScope,
+        status: ConnectionStatus,
+        updated_at: datetime,
+    ) -> PluggyConnection | None: ...
+
 
 class ConnectionAlreadyAssociated(RuntimeError):
     """O item já está associado no ambiente Pluggy correspondente."""
@@ -43,6 +58,10 @@ class ConnectionAlreadyAssociated(RuntimeError):
 
 class ConnectionPersistenceError(RuntimeError):
     """Falha de persistência sem detalhes internos do PostgreSQL."""
+
+
+class ConnectionNotFound(RuntimeError):
+    """A conexão não existe no escopo do proprietário autenticado."""
 
 
 class ConnectionVerificationFailed(RuntimeError):
@@ -92,4 +111,41 @@ def register_connection(
         updated_at=now,
     )
     connections.associate(connection)
+    return connection
+
+
+def list_connections_for_owner(
+    owner: OwnerScope, *, connections: ConnectionRepository
+) -> list[PluggyConnection]:
+    """Lista somente associações pertencentes ao usuário autenticado."""
+    return connections.list_for_owner(owner)
+
+
+def get_connection_for_owner(
+    connection_id: UUID,
+    owner: OwnerScope,
+    *,
+    connections: ConnectionRepository,
+) -> PluggyConnection | None:
+    """Obtém uma associação no escopo do proprietário, sem revelar terceiros."""
+    return connections.get_for_owner(connection_id, owner)
+
+
+def set_connection_status(
+    connection_id: UUID,
+    owner: OwnerScope,
+    status: ConnectionStatus,
+    *,
+    connections: ConnectionRepository,
+    clock: Clock,
+) -> PluggyConnection:
+    """Aplica uma transição local explicitamente solicitada pelo proprietário."""
+    connection = connections.set_status_for_owner(
+        connection_id,
+        owner,
+        status,
+        as_utc(clock.now()),
+    )
+    if connection is None:
+        raise ConnectionNotFound()
     return connection

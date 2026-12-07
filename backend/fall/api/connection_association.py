@@ -5,29 +5,24 @@ from uuid import UUID
 
 from fastapi import APIRouter, HTTPException, Request, Response
 from pydantic import AwareDatetime, BaseModel, ConfigDict
-from sqlalchemy import Engine
-
 from fall.api.connections import get_pluggy_adapter
+from fall.api.connection_dependencies import get_connection_repository
 from fall.application.connections import (
     ConnectionAlreadyAssociated,
     ConnectionEnvironment,
     ConnectionPersistenceError,
-    ConnectionRepository,
     ConnectionStateConflict,
     ConnectionStatus,
     ConnectionVerificationFailed,
     register_connection,
 )
 from fall.application.ports import ProviderItemReader
-from fall.config import Settings
 from fall.integrations.clock import SystemClock
 from fall.integrations.pluggy.errors import (
     PluggyError,
     PluggyResourceNotProvidedError,
     PluggyTransientError,
 )
-from fall.persistence.connections import PostgresConnectionRepository
-from fall.persistence.database import create_database_engine, load_database_url
 
 
 router = APIRouter()
@@ -52,23 +47,13 @@ def _item_reader(request: Request) -> ProviderItemReader:
     return injected if injected is not None else get_pluggy_adapter(request)
 
 
-def _connection_repository(request: Request) -> tuple[ConnectionRepository, Engine | None]:
-    injected = getattr(request.app.state, "connection_repository", None)
-    if injected is not None:
-        return injected, None
-
-    settings: Settings = request.app.state.settings
-    engine = create_database_engine(load_database_url(settings.environment))
-    return PostgresConnectionRepository(engine), engine
-
-
 @router.post("/v1/connections", status_code=201, response_model=ConnectionCreateResponse)
 def create_connection(
     body: ConnectionCreateRequest,
     request: Request,
     response: Response,
 ) -> ConnectionCreateResponse:
-    repository, engine = _connection_repository(request)
+    repository, engine = get_connection_repository(request)
     try:
         connection = register_connection(
             body.item_id,

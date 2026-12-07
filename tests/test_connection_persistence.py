@@ -1,7 +1,7 @@
 """Persistência da associação e restrições PostgreSQL."""
 
 from concurrent.futures import ThreadPoolExecutor
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from threading import Barrier
 from uuid import UUID, uuid4
@@ -18,6 +18,7 @@ from fall.application.connections import (
     ConnectionStatus,
     PluggyConnection,
 )
+from fall.application.ownership import OwnerScope
 from fall.persistence.access import PostgresUserRepository
 from fall.persistence.connections import PostgresConnectionRepository
 from fall.persistence.database import create_database_engine
@@ -163,3 +164,91 @@ def test_persistence_hides_foreign_key_failure(connection_database) -> None:
         PostgresConnectionRepository(connection_database).associate(connection)
 
     assert failure.value.__context__ is None
+
+
+def test_queries_are_limited_to_the_requested_owner(connection_database) -> None:
+    first_user = _user(connection_database)
+    first_connection = _connection(first_user, uuid4())
+    repository = PostgresConnectionRepository(connection_database)
+    repository.associate(first_connection)
+    second_user = _replace_active_user(connection_database, first_user)
+    second_connection = _connection(second_user, uuid4())
+    repository.associate(second_connection)
+
+    assert repository.list_for_owner(OwnerScope(first_user)) == [first_connection]
+    assert repository.list_for_owner(OwnerScope(second_user)) == [second_connection]
+    assert repository.get_for_owner(first_connection.id, OwnerScope(first_user)) == first_connection
+    assert repository.get_for_owner(first_connection.id, OwnerScope(second_user)) is None
+
+
+def test_status_can_be_reversed_without_changing_connection_linkage(connection_database) -> None:
+    user_id = _user(connection_database)
+    original = _connection(user_id, uuid4(), ConnectionEnvironment.SANDBOX)
+    repository = PostgresConnectionRepository(connection_database)
+    repository.associate(original)
+    owner = OwnerScope(user_id)
+    suspended_at = _NOW + timedelta(hours=1)
+    reactivated_at = _NOW + timedelta(hours=2)
+
+    suspended = repository.set_status_for_owner(
+        original.id, owner, ConnectionStatus.SUSPENDED, suspended_at
+    )
+    reactivated = repository.set_status_for_owner(
+        original.id, owner, ConnectionStatus.ACTIVE, reactivated_at
+    )
+
+    assert suspended == PluggyConnection(
+        id=original.id,
+        user_id=original.user_id,
+        external_item_id=original.external_item_id,
+        environment=original.environment,
+        status=ConnectionStatus.SUSPENDED,
+        created_at=original.created_at,
+        updated_at=suspended_at,
+    )
+    assert reactivated == PluggyConnection(
+        id=original.id,
+        user_id=original.user_id,
+        external_item_id=original.external_item_id,
+        environment=original.environment,
+        status=ConnectionStatus.ACTIVE,
+        created_at=original.created_at,
+        updated_at=reactivated_at,
+    )
+    with connection_database.connect() as database:
+        saved = database.execute(
+            text("SELECT * FROM pluggy_connections WHERE id = :connection_id"),
+            {"connection_id": original.id},
+        ).mappings().one()
+    assert saved["user_id"] == original.user_id
+    assert saved["external_item_id"] == original.external_item_id
+    assert saved["pluggy_environment"] == "sandbox"
+    assert saved["status"] == "active"
+    assert saved["created_at"] == original.created_at
+    assert saved["updated_at"] == reactivated_at
+
+
+def test_status_update_hides_foreign_owner_and_keeps_noop_timestamp(connection_database) -> None:
+    owner_id = _user(connection_database)
+    owner_connection = _connection(owner_id, uuid4())
+    repository = PostgresConnectionRepository(connection_database)
+    repository.associate(owner_connection)
+    other_user_id = _replace_active_user(connection_database, owner_id)
+
+    assert (
+        repository.set_status_for_owner(
+            owner_connection.id,
+            OwnerScope(other_user_id),
+            ConnectionStatus.SUSPENDED,
+            _NOW + timedelta(hours=1),
+        )
+        is None
+    )
+    unchanged = repository.set_status_for_owner(
+        owner_connection.id,
+        OwnerScope(owner_id),
+        ConnectionStatus.ACTIVE,
+        _NOW + timedelta(hours=2),
+    )
+
+    assert unchanged == owner_connection
