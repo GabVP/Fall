@@ -7,7 +7,7 @@ from uuid import UUID
 import pytest
 
 from fall.application.access import NewSession, UserCredentials
-from fall.application.ports import Clock, Repository
+from fall.application.ports import Clock, ProviderItem, Repository, WidgetLaunchToken
 
 
 @dataclass(frozen=True)
@@ -45,6 +45,26 @@ def test_use_case_uses_injected_persistence_and_time() -> None:
     notes.save(Note("synthetic", datetime(2025, 1, 1, tzinfo=timezone.utc)))
     touch_note("synthetic", notes, FixedClock())
     assert notes.get("synthetic").updated_at == FixedClock().now()
+
+
+def test_widget_launch_token_repr_omits_the_secret_value() -> None:
+    token = WidgetLaunchToken("connect-token-sentinel", FixedClock().now())
+
+    assert "connect-token-sentinel" not in repr(token)
+
+
+def test_provider_item_repr_omits_external_and_user_ids() -> None:
+    item = ProviderItem(
+        item_id=UUID(int=3),
+        connector_id=200,
+        client_user_id="client-user-sentinel",
+        is_sandbox=False,
+        status="UPDATED",
+        execution_status="SUCCESS",
+    )
+
+    assert "client-user-sentinel" not in repr(item)
+    assert str(UUID(int=3)) not in repr(item)
 
 
 @pytest.mark.parametrize(

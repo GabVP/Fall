@@ -36,17 +36,28 @@ async def http_exception_response(request: Request, error: HTTPException) -> JSO
         for name, value in (error.headers or {}).items()
         if name.lower() == allowed_header
     }
-    return _error_response(request, error.status_code, headers)
+    return _error_response(request, error.status_code, _route_cache_headers(request, headers))
 
 
 async def request_validation_response(
     request: Request, _error: RequestValidationError
 ) -> JSONResponse:
-    return _error_response(request, 422)
+    return _error_response(request, 422, _route_cache_headers(request))
 
 
 async def internal_error_response(request: Request, _error: Exception) -> JSONResponse:
-    return _error_response(request, 500)
+    return _error_response(request, 500, _route_cache_headers(request))
+
+
+def _route_cache_headers(
+    request: Request, headers: Mapping[str, str] | None = None
+) -> dict[str, str] | None:
+    result = dict(headers or {})
+    if request.url.path == "/v1/connections" or request.url.path.startswith(
+        "/v1/connections/"
+    ):
+        result["Cache-Control"] = "no-store"
+    return result or None
 
 
 def _error_response(
