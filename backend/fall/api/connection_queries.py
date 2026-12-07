@@ -3,14 +3,12 @@
 from uuid import UUID
 
 from fastapi import APIRouter, HTTPException, Request, Response
-from pydantic import AwareDatetime, BaseModel
 
 from fall.api.connection_dependencies import get_connection_repository
 from fall.api.ownership import authenticated_owner
+from fall.api.connection_schemas import ConnectionListResponse, ConnectionSummaryResponse
 from fall.application.connections import (
-    ConnectionEnvironment,
     ConnectionPersistenceError,
-    ConnectionStatus,
     PluggyConnection,
     get_connection_for_owner,
     list_connections_for_owner,
@@ -18,18 +16,6 @@ from fall.application.connections import (
 
 
 router = APIRouter()
-
-
-class ConnectionSummaryResponse(BaseModel):
-    id: UUID
-    environment: ConnectionEnvironment
-    status: ConnectionStatus
-    created_at: AwareDatetime
-    updated_at: AwareDatetime
-
-
-class ConnectionListResponse(BaseModel):
-    connections: list[ConnectionSummaryResponse]
 
 
 def _summary(connection: PluggyConnection) -> ConnectionSummaryResponse:

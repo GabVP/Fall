@@ -1,6 +1,7 @@
 """Persistência PostgreSQL de associações Pluggy verificadas."""
 
 from collections.abc import Mapping
+from datetime import datetime
 from uuid import UUID
 
 from sqlalchemy import Engine, Uuid, bindparam, text
@@ -48,6 +49,23 @@ _GET_FOR_OWNER = text(f"""
 """).bindparams(
     bindparam("connection_id", type_=Uuid()),
     bindparam("user_id", type_=Uuid()),
+).columns(
+    created_at=UTCInstant(),
+    updated_at=UTCInstant(),
+)
+_SET_STATUS_FOR_OWNER = text(f"""
+    UPDATE pluggy_connections
+       SET status = CAST(:new_status AS VARCHAR(16)),
+           updated_at = CASE
+               WHEN status <> CAST(:new_status AS VARCHAR(16)) THEN :updated_at
+               ELSE updated_at
+           END
+     WHERE id = :connection_id AND user_id = :user_id
+ RETURNING {_CONNECTION_COLUMNS}
+""").bindparams(
+    bindparam("connection_id", type_=Uuid()),
+    bindparam("user_id", type_=Uuid()),
+    bindparam("updated_at", type_=UTCInstant()),
 ).columns(
     created_at=UTCInstant(),
     updated_at=UTCInstant(),
@@ -128,4 +146,31 @@ class PostgresConnectionRepository:
 
         if failed:
             raise ConnectionPersistenceError("Não foi possível consultar a conexão.")
+        return None if row is None else _connection_from_row(row)
+
+    def set_status_for_owner(
+        self,
+        connection_id: UUID,
+        owner: OwnerScope,
+        status: ConnectionStatus,
+        updated_at: datetime,
+    ) -> PluggyConnection | None:
+        failed = False
+        row = None
+        try:
+            with self._engine.begin() as database:
+                row = database.execute(
+                    _SET_STATUS_FOR_OWNER,
+                    {
+                        "connection_id": connection_id,
+                        "user_id": owner.user_id,
+                        "new_status": status.value,
+                        "updated_at": updated_at,
+                    },
+                ).mappings().one_or_none()
+        except SQLAlchemyError:
+            failed = True
+
+        if failed:
+            raise ConnectionPersistenceError("Não foi possível atualizar a conexão.")
         return None if row is None else _connection_from_row(row)

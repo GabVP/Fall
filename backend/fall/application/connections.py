@@ -43,6 +43,14 @@ class ConnectionRepository(Protocol):
         self, connection_id: UUID, owner: OwnerScope
     ) -> PluggyConnection | None: ...
 
+    def set_status_for_owner(
+        self,
+        connection_id: UUID,
+        owner: OwnerScope,
+        status: ConnectionStatus,
+        updated_at: datetime,
+    ) -> PluggyConnection | None: ...
+
 
 class ConnectionAlreadyAssociated(RuntimeError):
     """O item já está associado no ambiente Pluggy correspondente."""
@@ -50,6 +58,10 @@ class ConnectionAlreadyAssociated(RuntimeError):
 
 class ConnectionPersistenceError(RuntimeError):
     """Falha de persistência sem detalhes internos do PostgreSQL."""
+
+
+class ConnectionNotFound(RuntimeError):
+    """A conexão não existe no escopo do proprietário autenticado."""
 
 
 class ConnectionVerificationFailed(RuntimeError):
@@ -117,3 +129,23 @@ def get_connection_for_owner(
 ) -> PluggyConnection | None:
     """Obtém uma associação no escopo do proprietário, sem revelar terceiros."""
     return connections.get_for_owner(connection_id, owner)
+
+
+def set_connection_status(
+    connection_id: UUID,
+    owner: OwnerScope,
+    status: ConnectionStatus,
+    *,
+    connections: ConnectionRepository,
+    clock: Clock,
+) -> PluggyConnection:
+    """Aplica uma transição local explicitamente solicitada pelo proprietário."""
+    connection = connections.set_status_for_owner(
+        connection_id,
+        owner,
+        status,
+        as_utc(clock.now()),
+    )
+    if connection is None:
+        raise ConnectionNotFound()
+    return connection
