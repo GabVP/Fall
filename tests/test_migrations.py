@@ -26,7 +26,7 @@ def test_new_revision_can_be_generated_from_the_template(tmp_path) -> None:
     assert ScriptDirectory.from_config(config).get_current_head() == revision.revision
 
 
-def test_access_revision_round_trip_preserves_unrelated_data(
+def test_revisions_round_trip_preserves_unrelated_data(
     disposable_database, monkeypatch
 ) -> None:
     monkeypatch.setenv("FALL_ENVIRONMENT", "test")
@@ -47,7 +47,7 @@ def test_access_revision_round_trip_preserves_unrelated_data(
             with engine.connect() as connection:
                 assert set(inspect(connection).get_table_names()) == {
                     "alembic_version", "migration_probe", "pluggy_connections",
-                    "sessions", "users"
+                    "resource_availability", "sessions", "users"
                 }
                 assert connection.scalar(text("SELECT note FROM migration_probe")) == "synthetic"
 
