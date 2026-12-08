@@ -78,22 +78,13 @@ _RESOURCE_PRODUCTS = {
     "TREASURE_TITLE": AvailabilityProduct.INVESTMENTS,
     "FUND": AvailabilityProduct.INVESTMENTS,
 }
-_RESOURCE_FAMILIES = {
-    AvailabilityProduct.ACCOUNTS: {"ACCOUNT"},
-    AvailabilityProduct.CREDIT_CARDS: {"CREDIT_CARD_ACCOUNT"},
-    AvailabilityProduct.LOANS: {
-        "LOAN",
-        "FINANCING",
-        "INVOICE_FINANCING",
-        "UNARRANGED_ACCOUNT_OVERDRAFT",
-    },
-    AvailabilityProduct.INVESTMENTS: {
-        "BANK_FIXED_INCOME",
-        "CREDIT_FIXED_INCOME",
-        "VARIABLE_INCOME",
-        "TREASURE_TITLE",
-        "FUND",
-    },
+_RESOURCE_FAMILIES: dict[AvailabilityProduct, frozenset[str]] = {
+    product: frozenset(
+        resource_type
+        for resource_type, mapped_product in _RESOURCE_PRODUCTS.items()
+        if mapped_product == product
+    )
+    for product in set(_RESOURCE_PRODUCTS.values())
 }
 _RESOURCE_STATUS_EVIDENCE = {
     "PENDING_AUTHORISATION": (
