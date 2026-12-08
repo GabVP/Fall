@@ -23,6 +23,14 @@ from fall.application.ports import (
     WidgetLaunchToken,
     WidgetTokenIssuer,
 )
+from fall.application.resource_availability import (
+    AvailabilityProduct,
+    AvailabilityReason,
+    AvailabilitySource,
+    AvailabilityState,
+    ProviderAvailabilityEvidence,
+    ProviderAvailabilityReader,
+)
 from fall.integrations.clock import SystemClock
 from fall.integrations.pluggy.configuration import PluggyCredentials
 from fall.integrations.pluggy.errors import (
@@ -39,6 +47,213 @@ _API_BASE_URL = "https://api.pluggy.ai"
 _API_KEY_TTL = timedelta(hours=2)
 _CONNECT_TOKEN_TTL = timedelta(minutes=30)
 _REQUEST_TIMEOUT_SECONDS = 10
+_RESOURCE_PAGE_SIZE = 500
+
+_PRODUCT_STATUS_FIELDS = {
+    "accounts": AvailabilityProduct.ACCOUNTS,
+    "transactions": AvailabilityProduct.TRANSACTIONS,
+    "creditCards": AvailabilityProduct.CREDIT_CARDS,
+    "creditCardBills": AvailabilityProduct.CREDIT_CARD_BILLS,
+    "loans": AvailabilityProduct.LOANS,
+    "investments": AvailabilityProduct.INVESTMENTS,
+}
+_ITEM_PRODUCTS = {
+    "ACCOUNTS": AvailabilityProduct.ACCOUNTS,
+    "TRANSACTIONS": AvailabilityProduct.TRANSACTIONS,
+    "CREDIT_CARDS": AvailabilityProduct.CREDIT_CARDS,
+    "CREDIT_CARD_BILLS": AvailabilityProduct.CREDIT_CARD_BILLS,
+    "LOANS": AvailabilityProduct.LOANS,
+    "INVESTMENTS": AvailabilityProduct.INVESTMENTS,
+}
+_RESOURCE_PRODUCTS = {
+    "ACCOUNT": AvailabilityProduct.ACCOUNTS,
+    "CREDIT_CARD_ACCOUNT": AvailabilityProduct.CREDIT_CARDS,
+    "LOAN": AvailabilityProduct.LOANS,
+    "FINANCING": AvailabilityProduct.LOANS,
+    "INVOICE_FINANCING": AvailabilityProduct.LOANS,
+    "UNARRANGED_ACCOUNT_OVERDRAFT": AvailabilityProduct.LOANS,
+    "BANK_FIXED_INCOME": AvailabilityProduct.INVESTMENTS,
+    "CREDIT_FIXED_INCOME": AvailabilityProduct.INVESTMENTS,
+    "VARIABLE_INCOME": AvailabilityProduct.INVESTMENTS,
+    "TREASURE_TITLE": AvailabilityProduct.INVESTMENTS,
+    "FUND": AvailabilityProduct.INVESTMENTS,
+}
+_RESOURCE_FAMILIES = {
+    AvailabilityProduct.ACCOUNTS: {"ACCOUNT"},
+    AvailabilityProduct.CREDIT_CARDS: {"CREDIT_CARD_ACCOUNT"},
+    AvailabilityProduct.LOANS: {
+        "LOAN",
+        "FINANCING",
+        "INVOICE_FINANCING",
+        "UNARRANGED_ACCOUNT_OVERDRAFT",
+    },
+    AvailabilityProduct.INVESTMENTS: {
+        "BANK_FIXED_INCOME",
+        "CREDIT_FIXED_INCOME",
+        "VARIABLE_INCOME",
+        "TREASURE_TITLE",
+        "FUND",
+    },
+}
+_RESOURCE_STATUS_EVIDENCE = {
+    "PENDING_AUTHORISATION": (
+        AvailabilityState.PENDING_AUTHORIZATION,
+        AvailabilityReason.AUTHORIZATION_REQUIRED,
+    ),
+    "UNAVAILABLE": (AvailabilityState.NOT_PROVIDED, AvailabilityReason.NOT_PROVIDED),
+    "TEMPORARILY_UNAVAILABLE": (
+        AvailabilityState.TEMPORARILY_UNAVAILABLE,
+        AvailabilityReason.TEMPORARILY_UNAVAILABLE,
+    ),
+}
+_OpenFinanceWarningSpec = tuple[
+    str,
+    AvailabilityProduct,
+    AvailabilityState,
+    AvailabilityReason | None,
+    str | None,
+    bool,
+]
+# Standardized Open Finance warning codes only. Direct connector codes are
+# connector-specific and must remain inconclusive unless separately specified.
+_OPEN_FINANCE_WARNING_EVIDENCE: dict[str, _OpenFinanceWarningSpec] = {
+    "ACCT_001": (
+        "accounts",
+        AvailabilityProduct.ACCOUNTS,
+        AvailabilityState.PENDING_AUTHORIZATION,
+        AvailabilityReason.AUTHORIZATION_REQUIRED,
+        "ACCOUNT",
+        True,
+    ),
+    "ACCT_002": (
+        "accounts",
+        AvailabilityProduct.ACCOUNTS,
+        AvailabilityState.PENDING_AUTHORIZATION,
+        AvailabilityReason.AUTHORIZATION_REQUIRED,
+        "ACCOUNT",
+        False,
+    ),
+    "ACCT_003": (
+        "accounts",
+        AvailabilityProduct.ACCOUNTS,
+        AvailabilityState.TEMPORARILY_UNAVAILABLE,
+        AvailabilityReason.TEMPORARILY_UNAVAILABLE,
+        "ACCOUNT",
+        False,
+    ),
+    "ACCT_004": (
+        "accounts",
+        AvailabilityProduct.ACCOUNTS,
+        AvailabilityState.NOT_PROVIDED,
+        AvailabilityReason.NOT_PROVIDED,
+        "ACCOUNT",
+        False,
+    ),
+    "CC_001": (
+        "creditCards",
+        AvailabilityProduct.CREDIT_CARDS,
+        AvailabilityState.PENDING_AUTHORIZATION,
+        AvailabilityReason.AUTHORIZATION_REQUIRED,
+        "CREDIT_CARD_ACCOUNT",
+        True,
+    ),
+    "CC_002": (
+        "creditCards",
+        AvailabilityProduct.CREDIT_CARDS,
+        AvailabilityState.PENDING_AUTHORIZATION,
+        AvailabilityReason.AUTHORIZATION_REQUIRED,
+        "CREDIT_CARD_ACCOUNT",
+        False,
+    ),
+    "CC_003": (
+        "creditCards",
+        AvailabilityProduct.CREDIT_CARDS,
+        AvailabilityState.TEMPORARILY_UNAVAILABLE,
+        AvailabilityReason.TEMPORARILY_UNAVAILABLE,
+        "CREDIT_CARD_ACCOUNT",
+        False,
+    ),
+    "CC_004": (
+        "creditCards",
+        AvailabilityProduct.CREDIT_CARDS,
+        AvailabilityState.NOT_PROVIDED,
+        AvailabilityReason.NOT_PROVIDED,
+        "CREDIT_CARD_ACCOUNT",
+        False,
+    ),
+    "CC_005": (
+        "creditCards",
+        AvailabilityProduct.CREDIT_CARD_BILLS,
+        AvailabilityState.PENDING_AUTHORIZATION,
+        AvailabilityReason.AUTHORIZATION_REQUIRED,
+        None,
+        True,
+    ),
+    "TXN_001": (
+        "transactions",
+        AvailabilityProduct.TRANSACTIONS,
+        AvailabilityState.PENDING_AUTHORIZATION,
+        AvailabilityReason.AUTHORIZATION_REQUIRED,
+        None,
+        True,
+    ),
+    "TXN_003": (
+        "transactions",
+        AvailabilityProduct.TRANSACTIONS,
+        AvailabilityState.TEMPORARILY_UNAVAILABLE,
+        AvailabilityReason.TEMPORARILY_UNAVAILABLE,
+        None,
+        True,
+    ),
+    "TXN_004": (
+        "transactions",
+        AvailabilityProduct.TRANSACTIONS,
+        AvailabilityState.PENDING_AUTHORIZATION,
+        AvailabilityReason.AUTHORIZATION_REQUIRED,
+        None,
+        True,
+    ),
+    "TXN_005": (
+        "transactions",
+        AvailabilityProduct.TRANSACTIONS,
+        AvailabilityState.FAILED,
+        AvailabilityReason.COLLECTION_FAILED,
+        None,
+        True,
+    ),
+    "LOAN_001": (
+        "loans",
+        AvailabilityProduct.LOANS,
+        AvailabilityState.PENDING_AUTHORIZATION,
+        AvailabilityReason.AUTHORIZATION_REQUIRED,
+        None,
+        True,
+    ),
+    "INV_001": (
+        "investments",
+        AvailabilityProduct.INVESTMENTS,
+        AvailabilityState.PENDING_AUTHORIZATION,
+        AvailabilityReason.AUTHORIZATION_REQUIRED,
+        None,
+        True,
+    ),
+    "INV_003": (
+        "investments",
+        AvailabilityProduct.INVESTMENTS,
+        AvailabilityState.NOT_PROVIDED,
+        AvailabilityReason.NOT_PROVIDED,
+        None,
+        True,
+    ),
+    "INV_004": (
+        "investments",
+        AvailabilityProduct.INVESTMENTS,
+        AvailabilityState.TEMPORARILY_UNAVAILABLE,
+        AvailabilityReason.TEMPORARILY_UNAVAILABLE,
+        None,
+        True,
+    ),
+}
 
 
 class _RejectRedirects(HTTPRedirectHandler):
@@ -112,8 +327,8 @@ class UrllibPluggyTransport:
             raise PluggyTransientError() from None
 
 
-class PluggyAdapter(WidgetTokenIssuer, ProviderItemReader):
-    """Implementa a porta do token sem expor tipos externos à aplicação."""
+class PluggyAdapter(WidgetTokenIssuer, ProviderItemReader, ProviderAvailabilityReader):
+    """Implementa portas Pluggy sem expor payloads externos à aplicação."""
 
     def __init__(
         self,
@@ -186,6 +401,132 @@ class PluggyAdapter(WidgetTokenIssuer, ProviderItemReader):
             execution_status=execution_status,
         )
 
+    def get_resource_availability(
+        self, item_id: UUID
+    ) -> tuple[ProviderAvailabilityEvidence, ...]:
+        """Lê os estados já coletados de um item Pluggy conhecido."""
+        api_key = self._get_api_key()
+        item = self._request_with_retries(
+            "GET",
+            f"/items/{item_id}",
+            api_key=api_key,
+            payload=None,
+        )
+        if item.get("id") != str(item_id):
+            raise PluggyError("A Pluggy retornou uma resposta inválida para o item.")
+
+        connector = item.get("connector")
+        is_open_finance = (
+            connector.get("isOpenFinance") if isinstance(connector, dict) else None
+        )
+        product_warnings, resource_warnings = (
+            _open_finance_warning_evidence(item)
+            if is_open_finance is True
+            else ((), ())
+        )
+        product_evidence = _product_availability_from_item(item, product_warnings)
+        if is_open_finance is not True:
+            return tuple(product_evidence.values())
+
+        resources, has_snapshot = self._get_open_finance_resources(item_id, api_key, item)
+        resource_evidence: list[ProviderAvailabilityEvidence] = []
+        present_resource_types = {resource_type for resource_type, _ in resources}
+        for resource_type, status in resources:
+            product = _RESOURCE_PRODUCTS.get(resource_type)
+            if product is None:
+                continue
+            if status in _RESOURCE_STATUS_EVIDENCE:
+                state, reason = _RESOURCE_STATUS_EVIDENCE[status]
+                source = AvailabilitySource.OPEN_FINANCE_RESOURCES
+            else:
+                state, reason, source = (
+                    AvailabilityState.NOT_COLLECTED,
+                    None,
+                    AvailabilitySource.OPEN_FINANCE_RESOURCES,
+                )
+            resource_evidence.append(
+                ProviderAvailabilityEvidence(
+                    product=product,
+                    state=state,
+                    source=source,
+                    resource_type=resource_type,
+                    reason=reason,
+                )
+            )
+
+        for warning in resource_warnings:
+            states_for_type = {
+                evidence.state
+                for evidence in resource_evidence
+                if evidence.product is warning.product
+                and evidence.resource_type == warning.resource_type
+            }
+            if warning.state not in states_for_type:
+                resource_evidence.append(warning)
+        present_resource_types.update(
+            warning.resource_type
+            for warning in resource_warnings
+            if warning.resource_type is not None
+        )
+
+        has_unmapped_resource_type = any(
+            resource_type not in _RESOURCE_PRODUCTS for resource_type, _ in resources
+        )
+        if has_snapshot and not has_unmapped_resource_type:
+            for product, family in _RESOURCE_FAMILIES.items():
+                if family.isdisjoint(present_resource_types):
+                    current = product_evidence[product]
+                    if current.state is AvailabilityState.NOT_COLLECTED:
+                        product_evidence[product] = ProviderAvailabilityEvidence(
+                            product=product,
+                            state=AvailabilityState.NOT_PROVIDED,
+                            source=AvailabilitySource.OPEN_FINANCE_RESOURCES,
+                            reason=AvailabilityReason.NOT_PROVIDED,
+                        )
+
+        return (*product_evidence.values(), *resource_evidence)
+
+    def _get_open_finance_resources(
+        self, item_id: UUID, api_key: str, item: Mapping[str, object]
+    ) -> tuple[list[tuple[str, str]], bool]:
+        resources: list[tuple[str, str]] = []
+        page = 1
+        total_pages: int | None = None
+        while total_pages is None or page <= total_pages:
+            response = self._request_with_retries(
+                "GET",
+                f"/items/{item_id}/resources?page={page}&pageSize={_RESOURCE_PAGE_SIZE}",
+                api_key=api_key,
+                payload=None,
+            )
+            results = response.get("results")
+            response_total_pages = response.get("totalPages")
+            if (
+                not isinstance(results, list)
+                or isinstance(response_total_pages, bool)
+                or not isinstance(response_total_pages, int)
+                or response_total_pages < 0
+                or (response_total_pages == 0 and results)
+            ):
+                raise PluggyError("A Pluggy retornou uma resposta inválida de recursos.")
+            if total_pages is None:
+                total_pages = response_total_pages
+            elif response_total_pages != total_pages:
+                raise PluggyError("A Pluggy retornou uma resposta inválida de recursos.")
+            for resource in results:
+                if not isinstance(resource, dict):
+                    raise PluggyError("A Pluggy retornou uma resposta inválida de recursos.")
+                resource_type = resource.get("type")
+                status = resource.get("status")
+                if not isinstance(resource_type, str) or not isinstance(status, str):
+                    raise PluggyError("A Pluggy retornou uma resposta inválida de recursos.")
+                resources.append((resource_type, status))
+            page += 1
+
+        return resources, _has_collected_resource_snapshot(
+            item.get("resourcesCollectedAt")
+        )
+
     def _get_api_key(self) -> str:
         with self._api_key_lock:
             now = self._clock.now()
@@ -249,6 +590,196 @@ class PluggyAdapter(WidgetTokenIssuer, ProviderItemReader):
         if not isinstance(data, dict):
             raise PluggyError("A Pluggy retornou uma resposta inválida.")
         return data
+
+
+def _product_availability_from_item(
+    item: Mapping[str, object],
+    product_warnings: tuple[ProviderAvailabilityEvidence, ...],
+) -> dict[AvailabilityProduct, ProviderAvailabilityEvidence]:
+    evidence = {
+        product: ProviderAvailabilityEvidence(
+            product=product,
+            state=AvailabilityState.NOT_COLLECTED,
+            source=AvailabilitySource.NO_EVIDENCE,
+        )
+        for product in AvailabilityProduct
+    }
+    status_detail = item.get("statusDetail")
+    explicit_products: set[AvailabilityProduct] = set()
+    if isinstance(status_detail, dict):
+        for field_name, product in _PRODUCT_STATUS_FIELDS.items():
+            detail = status_detail.get(field_name)
+            if not isinstance(detail, dict):
+                continue
+            is_updated = detail.get("isUpdated")
+            if is_updated is True:
+                evidence[product] = ProviderAvailabilityEvidence(
+                    product=product,
+                    state=AvailabilityState.AVAILABLE,
+                    source=AvailabilitySource.PRODUCT_COLLECTION,
+                )
+                explicit_products.add(product)
+            elif is_updated is False:
+                evidence[product] = ProviderAvailabilityEvidence(
+                    product=product,
+                    state=AvailabilityState.FAILED,
+                    source=AvailabilitySource.PRODUCT_STATUS,
+                    reason=AvailabilityReason.COLLECTION_FAILED,
+                )
+                explicit_products.add(product)
+
+    if item.get("executionStatus") == "SUCCESS":
+        products = item.get("products")
+        if isinstance(products, list):
+            for item_product in products:
+                product = _ITEM_PRODUCTS.get(item_product) if isinstance(item_product, str) else None
+                if product is not None and product not in explicit_products:
+                    evidence[product] = ProviderAvailabilityEvidence(
+                        product=product,
+                        state=AvailabilityState.AVAILABLE,
+                        source=AvailabilitySource.PRODUCT_COLLECTION,
+                    )
+
+    error = item.get("error")
+    error_code = error.get("code") if isinstance(error, dict) else None
+    item_status = item.get("status")
+    authorization_states = {
+        "USER_AUTHORIZATION_PENDING",
+        "USER_AUTHORIZATION_NOT_GRANTED",
+        "USER_AUTHORIZATION_REVOKED",
+    }
+    if (
+        item_status == "WAITING_USER_INPUT"
+        or error_code in authorization_states
+        or item.get("executionStatus") in authorization_states
+    ):
+        fallback = ProviderAvailabilityEvidence(
+            product=AvailabilityProduct.ACCOUNTS,
+            state=AvailabilityState.PENDING_AUTHORIZATION,
+            source=AvailabilitySource.ITEM_STATUS,
+            reason=AvailabilityReason.AUTHORIZATION_REQUIRED,
+        )
+        for product, current in tuple(evidence.items()):
+            if current.state is AvailabilityState.NOT_COLLECTED:
+                evidence[product] = ProviderAvailabilityEvidence(
+                    product=product,
+                    state=fallback.state,
+                    source=fallback.source,
+                    reason=fallback.reason,
+                )
+    elif item_status == "LOGIN_ERROR":
+        _set_unresolved_products(
+            evidence,
+            state=AvailabilityState.FAILED,
+            source=AvailabilitySource.ITEM_STATUS,
+            reason=AvailabilityReason.COLLECTION_FAILED,
+        )
+    elif item_status == "OUTDATED":
+        is_temporary = item.get("executionStatus") == "SITE_NOT_AVAILABLE"
+        _set_unresolved_products(
+            evidence,
+            state=(
+                AvailabilityState.TEMPORARILY_UNAVAILABLE
+                if is_temporary
+                else AvailabilityState.FAILED
+            ),
+            source=AvailabilitySource.ITEM_STATUS,
+            reason=(
+                AvailabilityReason.TEMPORARILY_UNAVAILABLE
+                if is_temporary
+                else AvailabilityReason.COLLECTION_FAILED
+            ),
+        )
+
+    for warning in product_warnings:
+        current = evidence[warning.product]
+        if current.state in {
+            AvailabilityState.NOT_COLLECTED,
+            AvailabilityState.FAILED,
+        }:
+            evidence[warning.product] = warning
+
+    return evidence
+
+
+def _open_finance_warning_evidence(
+    item: Mapping[str, object],
+) -> tuple[
+    tuple[ProviderAvailabilityEvidence, ...],
+    tuple[ProviderAvailabilityEvidence, ...],
+]:
+    status_detail = item.get("statusDetail")
+    if not isinstance(status_detail, dict):
+        return (), ()
+
+    product_evidence: list[ProviderAvailabilityEvidence] = []
+    resource_evidence: list[ProviderAvailabilityEvidence] = []
+    for code, spec in _OPEN_FINANCE_WARNING_EVIDENCE.items():
+        (
+            status_field,
+            product,
+            state,
+            reason,
+            resource_type,
+            affects_product,
+        ) = spec
+        detail = status_detail.get(status_field)
+        warnings = detail.get("warnings") if isinstance(detail, dict) else None
+        if not isinstance(warnings, list) or not any(
+            isinstance(warning, dict) and warning.get("code") == code
+            for warning in warnings
+        ):
+            continue
+        if affects_product:
+            product_evidence.append(
+                ProviderAvailabilityEvidence(
+                    product=product,
+                    state=state,
+                    source=AvailabilitySource.PRODUCT_STATUS,
+                    reason=reason,
+                )
+            )
+        if resource_type is not None:
+            resource_evidence.append(
+                ProviderAvailabilityEvidence(
+                    product=product,
+                    state=state,
+                    source=AvailabilitySource.PRODUCT_STATUS,
+                    resource_type=resource_type,
+                    reason=reason,
+                )
+            )
+
+    return tuple(dict.fromkeys(product_evidence)), tuple(
+        dict.fromkeys(resource_evidence)
+    )
+
+
+def _set_unresolved_products(
+    evidence: dict[AvailabilityProduct, ProviderAvailabilityEvidence],
+    *,
+    state: AvailabilityState,
+    source: AvailabilitySource,
+    reason: AvailabilityReason,
+) -> None:
+    for product, current in tuple(evidence.items()):
+        if current.state is AvailabilityState.NOT_COLLECTED:
+            evidence[product] = ProviderAvailabilityEvidence(
+                product=product,
+                state=state,
+                source=source,
+                reason=reason,
+            )
+
+
+def _has_collected_resource_snapshot(value: object) -> bool:
+    if not isinstance(value, str) or not value:
+        return False
+    try:
+        snapshot_at = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
+        return False
+    return snapshot_at.tzinfo is not None
 
 
 def _raise_for_provider_status(response: PluggyHttpResponse, now: datetime) -> None:

@@ -103,3 +103,22 @@ class ResourceAvailabilityRepository(Protocol):
     def list_for_owner(
         self, connection_id: UUID, owner: OwnerScope
     ) -> list[ResourceAvailabilityObservation]: ...
+
+
+@dataclass(frozen=True)
+class ProviderAvailabilityEvidence:
+    """Evidência do adaptador já traduzida, sem conteúdo bruto do provedor."""
+
+    product: AvailabilityProduct
+    state: AvailabilityState
+    source: AvailabilitySource
+    resource_type: str | None = None
+    reason: AvailabilityReason | None = None
+
+
+class ProviderAvailabilityReader(Protocol):
+    """Lê evidências de disponibilidade de um item Pluggy já conhecido."""
+
+    def get_resource_availability(
+        self, item_id: UUID
+    ) -> Sequence[ProviderAvailabilityEvidence]: ...
