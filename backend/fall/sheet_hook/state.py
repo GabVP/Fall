@@ -5,6 +5,7 @@ import tempfile
 import time
 from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 from uuid import UUID
@@ -27,17 +28,15 @@ class JsonSheetHookState:
             )
         self._path = path
         self._lock_path = path.with_name(path.name + ".lock")
-        if area not in {"bank_transactions", "loans"}:
+        areas = {
+            "bank_transactions": (4, 203, ("account_id", "transaction_id")),
+            "loans": (5, 16, ("item_id", "loan_id")),
+            "investments": (24, 35, ("item_id", "group_id")),
+        }
+        if area not in areas:
             raise SheetHookStateError("A área do estado é inválida.")
         self._area = area
-        self._first_row, self._last_row = (
-            (4, 203) if area == "bank_transactions" else (5, 16)
-        )
-        self._identity_fields = (
-            ("account_id", "transaction_id")
-            if area == "bank_transactions"
-            else ("item_id", "loan_id")
-        )
+        self._first_row, self._last_row, self._identity_fields = areas[area]
 
     @contextmanager
     def locked(self) -> Iterator[None]:
@@ -139,9 +138,13 @@ class JsonSheetHookState:
             row_number = entry.get("row_number")
             published = entry.get("published_fingerprint")
             pending = entry.get("pending_fingerprint")
+            published_positions = _positions(entry.get("published_positions", []))
+            pending_positions = _positions(entry.get("pending_positions", []))
+            owned_position_ids = _position_ids(entry.get("owned_position_ids", []))
             if (
                 scope_id is None
                 or record_id is None
+                or (self._area != "bank_transactions" and scope_id != item_id)
                 or type(row_number) is not int
                 or not self._first_row <= row_number <= self._last_row
                 or (scope_id, record_id) in mapping
@@ -149,12 +152,29 @@ class JsonSheetHookState:
                 or not _valid_fingerprint(published)
                 or not _valid_fingerprint(pending)
                 or (published is None and pending is None)
+                or (
+                    self._area == "investments"
+                    and (
+                        (published is not None and not published_positions)
+                        or (pending is not None and not pending_positions)
+                        or not {
+                            position_id
+                            for position_id, _ in published_positions
+                            + pending_positions
+                        }.issubset(owned_position_ids)
+                    )
+                )
             ):
                 raise SheetHookStateError(
                     "O estado do hook contém uma identidade ou linha inválida."
                 )
             mapping[(scope_id, record_id)] = ManagedSheetRow(
-                row_number, published, pending
+                row_number,
+                published,
+                pending,
+                published_positions,
+                pending_positions,
+                owned_position_ids,
             )
             occupied_rows.add(row_number)
         return mapping
@@ -178,6 +198,30 @@ class JsonSheetHookState:
                     "row_number": row.row_number,
                     "published_fingerprint": row.published_fingerprint,
                     "pending_fingerprint": row.pending_fingerprint,
+                    **(
+                        {
+                            "owned_position_ids": [
+                                str(position_id)
+                                for position_id in row.owned_position_ids
+                            ],
+                            "published_positions": [
+                                {
+                                    "id": str(position_id),
+                                    "reference_date": reference_date,
+                                }
+                                for position_id, reference_date in row.published_positions
+                            ],
+                            "pending_positions": [
+                                {
+                                    "id": str(position_id),
+                                    "reference_date": reference_date,
+                                }
+                                for position_id, reference_date in row.pending_positions
+                            ],
+                        }
+                        if self._area == "investments"
+                        else {}
+                    ),
                 }
                 for (scope_id, record_id), row in sorted(
                     rows.items(), key=lambda item: (str(item[0][0]), str(item[0][1]))
@@ -212,6 +256,45 @@ class JsonSheetHookState:
             except OSError:
                 pass
             raise SheetHookStateError() from None
+
+
+def _position_ids(raw: object) -> tuple[UUID, ...]:
+    if not isinstance(raw, list):
+        raise SheetHookStateError("O vínculo histórico das posições é inválido.")
+    ids = tuple(_uuid(value) for value in raw)
+    if any(value is None for value in ids) or len(set(ids)) != len(ids):
+        raise SheetHookStateError(
+            "O vínculo histórico contém identidade inválida ou repetida."
+        )
+    return ids
+
+
+def _positions(raw: object) -> tuple[tuple[UUID, str | None], ...]:
+    if not isinstance(raw, list):
+        raise SheetHookStateError("A proveniência das posições é inválida.")
+    positions = []
+    seen = set()
+    for entry in raw:
+        if not isinstance(entry, dict):
+            raise SheetHookStateError("A proveniência das posições é inválida.")
+        position_id = _uuid(entry.get("id"))
+        reference_date = entry.get("reference_date")
+        if position_id is None or position_id in seen:
+            raise SheetHookStateError(
+                "A proveniência contém posição inválida ou repetida."
+            )
+        if reference_date is not None:
+            try:
+                if not isinstance(reference_date, str):
+                    raise ValueError
+                datetime.fromisoformat(reference_date.replace("Z", "+00:00"))
+            except ValueError:
+                raise SheetHookStateError(
+                    "A data de referência da posição é inválida."
+                ) from None
+        seen.add(position_id)
+        positions.append((position_id, reference_date))
+    return tuple(positions)
 
 
 def _valid_fingerprint(value: object) -> bool:

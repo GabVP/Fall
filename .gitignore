@@ -20,3 +20,5 @@ google-service-account*.json
 fall-sheets-state.json*
 fall-loans-state.json*
 loan-creditors.json
+fall-investments-state.json*
+investment-institutions.json

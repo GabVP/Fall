@@ -1,7 +1,7 @@
 import json
 from collections.abc import Callable, Mapping, Sequence
 from contextlib import AbstractContextManager
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from hashlib import sha256
 from typing import Protocol
 from uuid import UUID
@@ -22,6 +22,9 @@ class ManagedSheetRow:
     row_number: int
     published_fingerprint: str | None
     pending_fingerprint: str | None = None
+    published_positions: tuple[tuple[UUID, str | None], ...] = ()
+    pending_positions: tuple[tuple[UUID, str | None], ...] = ()
+    owned_position_ids: tuple[UUID, ...] = ()
 
 
 class SheetGateway(Protocol):
@@ -59,6 +62,7 @@ class SheetLayout:
     write_groups: tuple[tuple[int, int], ...]
     append_only: bool = True
     conflict_columns: tuple[int, ...] = ()
+    require_existing_records: bool = False
 
     @property
     def owned_columns(self) -> tuple[int, ...]:
@@ -75,6 +79,8 @@ class SheetLayout:
 class SheetRecord:
     key: tuple[UUID, UUID]
     values: tuple[str | int | float | None, ...]
+    source_positions: tuple[tuple[UUID, str | None], ...] = ()
+    publish: bool = True
 
 
 @dataclass(frozen=True)
@@ -123,6 +129,29 @@ class ManagedSheetPublisher:
                 )
             row_mapping = {} if mapping is None else dict(mapping)
             self._verify_managed_rows(existing_rows, row_mapping)
+            position_owners = {}
+            for key, row in row_mapping.items():
+                for position_id in row.owned_position_ids:
+                    if position_owners.setdefault(position_id, key) != key:
+                        raise SheetHookError(
+                            "O estado contém posições em grupos conflitantes."
+                        )
+            for record in records:
+                for position_id, _ in record.source_positions:
+                    if (
+                        position_owners.setdefault(position_id, record.key)
+                        != record.key
+                    ):
+                        raise SheetHookError(
+                            "Uma posição mudou de grupo; conciliação necessária."
+                        )
+            records = tuple(record for record in records if record.publish)
+            if layout.require_existing_records and set(row_mapping) - {
+                record.key for record in records
+            }:
+                raise SheetHookError(
+                    "Um grupo gerido está ausente ou incompleto; conciliação necessária."
+                )
             if len({record.key for record in records}) != len(records):
                 raise SheetHookError(
                     "A fonte repetiu uma identidade; publicação interrompida."
@@ -183,7 +212,7 @@ class ManagedSheetPublisher:
                     else (prior[index] if index < len(prior) else "")
                     for index, value in enumerate(record.values)
                 )
-                resolved_record = SheetRecord(record.key, values)
+                resolved_record = replace(record, values=values)
                 fingerprint = self._fingerprint(values)
                 if (
                     managed_row.pending_fingerprint is not None
@@ -192,10 +221,20 @@ class ManagedSheetPublisher:
                     raise SheetHookError(
                         "A fonte mudou durante uma publicação pendente; conciliação necessária."
                     )
-                row_mapping[record.key] = ManagedSheetRow(
-                    managed_row.row_number,
-                    managed_row.published_fingerprint,
-                    fingerprint,
+                row_mapping[record.key] = replace(
+                    managed_row,
+                    pending_fingerprint=fingerprint,
+                    pending_positions=record.source_positions,
+                    owned_position_ids=tuple(
+                        sorted(
+                            set(managed_row.owned_position_ids)
+                            | {
+                                position_id
+                                for position_id, _ in record.source_positions
+                            },
+                            key=str,
+                        )
+                    ),
                 )
                 resolved.append(resolved_record)
 
@@ -221,8 +260,12 @@ class ManagedSheetPublisher:
                 self._sheet.batch_update_cells(spreadsheet_id, writes)
             for record in resolved:
                 row = row_mapping[record.key]
-                row_mapping[record.key] = ManagedSheetRow(
-                    row.row_number, row.pending_fingerprint
+                row_mapping[record.key] = replace(
+                    row,
+                    published_fingerprint=row.pending_fingerprint,
+                    pending_fingerprint=None,
+                    published_positions=row.pending_positions,
+                    pending_positions=(),
                 )
             self._state.save(spreadsheet_id, item_id, row_mapping)
             return SheetPublicationResult(len(records), len(new_records), len(records))

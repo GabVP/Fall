@@ -22,11 +22,13 @@ from pydantic import SecretStr
 from fall.application.ports import (
     BankTransactionsReader,
     Clock,
+    InvestmentsReader,
     LoansReader,
     ProviderBankAccount,
     ProviderBankTransaction,
     ProviderItem,
     ProviderItemReader,
+    ProviderInvestment,
     ProviderLoan,
     WidgetLaunchToken,
     WidgetTokenIssuer,
@@ -337,6 +339,7 @@ class PluggyAdapter(
     ProviderAvailabilityReader,
     BankTransactionsReader,
     LoansReader,
+    InvestmentsReader,
 ):
     """Implementa portas Pluggy sem expor payloads externos à aplicação."""
 
@@ -607,6 +610,91 @@ class PluggyAdapter(
                 )
             page += 1
         return tuple(loans)
+
+    def list_investments(self, item_id: UUID) -> tuple[ProviderInvestment, ...]:
+        api_key = self._get_api_key()
+        path = f"/v2/investments?{urlencode({'itemId': str(item_id)})}"
+        investments = []
+        seen_next: set[str] = set()
+        seen_ids: set[UUID] = set()
+        while True:
+            response = self._request_with_retries(
+                "GET", path, api_key=api_key, payload=None
+            )
+            results = response.get("results")
+            next_page = response.get("next")
+            if (
+                not isinstance(results, list)
+                or "next" not in response
+                or (
+                    next_page is not None
+                    and (
+                        not isinstance(next_page, str)
+                        or not next_page.startswith("?")
+                        or "\r" in next_page
+                        or "\n" in next_page
+                        or "://" in next_page
+                    )
+                )
+            ):
+                raise PluggyError(
+                    "A Pluggy retornou uma página inválida de investimentos."
+                )
+            for investment in results:
+                if not isinstance(investment, dict):
+                    raise PluggyError(
+                        "A Pluggy retornou uma posição de investimento inválida."
+                    )
+                investment_id = _uuid_field(investment.get("id"))
+                investment_type = investment.get("type")
+                institution = investment.get("institution")
+                institution_name = (
+                    institution.get("name") if isinstance(institution, dict) else None
+                )
+                optional = (
+                    investment.get("subtype"),
+                    investment.get("status"),
+                    investment.get("currencyCode"),
+                    institution_name,
+                    investment.get("date"),
+                )
+                if (
+                    investment_id is None
+                    or investment_id in seen_ids
+                    or _uuid_field(investment.get("itemId")) != item_id
+                    or not isinstance(investment_type, str)
+                    or any(
+                        value is not None and not isinstance(value, str)
+                        for value in optional
+                    )
+                ):
+                    raise PluggyError(
+                        "A Pluggy retornou uma posição inválida ou repetida."
+                    )
+                seen_ids.add(investment_id)
+                subtype, status, currency, name, reference_date = optional
+                investments.append(
+                    ProviderInvestment(
+                        investment_id,
+                        investment_type,
+                        subtype,
+                        status,
+                        currency,
+                        name,
+                        _decimal_field(investment.get("amountOriginal")),
+                        _decimal_field(investment.get("balance")),
+                        reference_date,
+                    )
+                )
+            if next_page is None:
+                break
+            if next_page in seen_next:
+                raise PluggyError(
+                    "A Pluggy retornou paginação repetida de investimentos."
+                )
+            seen_next.add(next_page)
+            path = f"/v2/investments{next_page}"
+        return tuple(investments)
 
     def get_resource_availability(
         self, item_id: UUID

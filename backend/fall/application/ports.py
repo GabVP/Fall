@@ -102,3 +102,20 @@ class ProviderLoan:
 
 class LoansReader(Protocol):
     def list_loans(self, item_id: UUID) -> tuple[ProviderLoan, ...]: ...
+
+
+@dataclass(frozen=True, repr=False)
+class ProviderInvestment:
+    id: UUID
+    type: str
+    subtype: str | None
+    status: str | None
+    currency_code: str | None
+    institution_name: str | None
+    amount_original: Decimal | None
+    balance: Decimal | None
+    reference_date: str | None
+
+
+class InvestmentsReader(Protocol):
+    def list_investments(self, item_id: UUID) -> tuple[ProviderInvestment, ...]: ...

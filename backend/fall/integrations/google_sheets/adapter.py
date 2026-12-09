@@ -19,8 +19,8 @@ _A1_WRITE_RANGE = re.compile(
     r"^'(Lançamentos|Dívidas e investimentos)'!([A-Z]+)([1-9][0-9]*):([A-Z]+)([1-9][0-9]*)$"
 )
 _WRITE_AREAS = {
-    "Lançamentos": (4, 203, {(0, 2), (3, 6)}),
-    "Dívidas e investimentos": (5, 16, {(0, 4), (6, 7)}),
+    "Lançamentos": ((4, 203, {(0, 2), (3, 6)}),),
+    "Dívidas e investimentos": ((5, 16, {(0, 4), (6, 7)}), (24, 35, {(0, 4)})),
 }
 
 
@@ -169,15 +169,16 @@ def _update_cells_request(item: SheetValueWrite, sheet_id: int) -> dict[str, obj
     if match is None:
         raise SheetsApiError("O intervalo de escrita está fora do escopo autorizado.")
     sheet_name, first_column, first_row, last_column, last_row = match.groups()
-    allowed_first, allowed_last, allowed_columns = _WRITE_AREAS[sheet_name]
     row_start = int(first_row)
     row_end = int(last_row)
     start_column = _column_index(first_column)
     end_column = _column_index(last_column) + 1
     if (
         row_start != row_end
-        or not allowed_first <= row_start <= allowed_last
-        or (start_column, end_column) not in allowed_columns
+        or not any(
+            first <= row_start <= last and (start_column, end_column) in columns
+            for first, last, columns in _WRITE_AREAS[sheet_name]
+        )
         or len(item.values) != 1
         or len(item.values[0]) != end_column - start_column
     ):

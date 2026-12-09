@@ -2,6 +2,7 @@ import logging
 from time import monotonic
 from uuid import uuid4
 
+from fall.application.investment_sheet_hook import InvestmentsSheetSync
 from fall.application.loan_sheet_hook import LoansSheetSync
 from fall.application.sheet_hook import BankTransactionsSheetSync
 from fall.application.sheet_publication import SheetHookError
@@ -18,6 +19,7 @@ from fall.observability import (
 )
 from fall.sheet_hook.configuration import load_sheet_hook_settings
 from fall.sheet_hook.loan_configuration import load_loan_creditors
+from fall.sheet_hook.source_labels import load_confirmed_source_labels
 from fall.sheet_hook.state import JsonSheetHookState, SheetHookStateError
 
 
@@ -32,19 +34,35 @@ def loans_main() -> None:
     _run("loans")
 
 
+def investments_main() -> None:
+    _run("investments")
+
+
 def _run(area: str) -> None:
     try:
         settings = load_settings()
         hook_settings = load_sheet_hook_settings(
-            state_variable=(
-                "FALL_LOANS_HOOK_STATE_FILE"
-                if area == "loans"
-                else "FALL_SHEETS_HOOK_STATE_FILE"
-            )
+            state_variable={
+                "bank_transactions": "FALL_SHEETS_HOOK_STATE_FILE",
+                "loans": "FALL_LOANS_HOOK_STATE_FILE",
+                "investments": "FALL_INVESTMENTS_HOOK_STATE_FILE",
+            }[area]
         )
         pluggy_credentials = PluggyCredentials.from_settings(settings)
         creditors = (
             load_loan_creditors(hook_settings.item_id) if area == "loans" else {}
+        )
+        institutions = (
+            load_confirmed_source_labels(
+                hook_settings.item_id,
+                variable="FALL_INVESTMENTS_INSTITUTIONS_FILE",
+                collection="institutions",
+                identity_field="investment_id",
+                label_field="institution",
+                required=False,
+            )
+            if area == "investments"
+            else {}
         )
     except (ConfigurationError, PluggyConfigurationError) as error:
         raise SystemExit(str(error)) from None
@@ -60,11 +78,12 @@ def _run(area: str) -> None:
         pluggy = PluggyAdapter(pluggy_credentials)
         sheets = GoogleSheetsAdapter(hook_settings.service_account_file)
         state = JsonSheetHookState(hook_settings.state_file, area=area)
-        sync = (
-            LoansSheetSync(pluggy, sheets, state, creditors)
-            if area == "loans"
-            else BankTransactionsSheetSync(pluggy, sheets, state)
-        )
+        if area == "loans":
+            sync = LoansSheetSync(pluggy, sheets, state, creditors)
+        elif area == "investments":
+            sync = InvestmentsSheetSync(pluggy, sheets, state, institutions)
+        else:
+            sync = BankTransactionsSheetSync(pluggy, sheets, state)
         result = sync.run(
             item_id=hook_settings.item_id,
             spreadsheet_id=hook_settings.spreadsheet_id,
@@ -72,14 +91,19 @@ def _run(area: str) -> None:
                 hook_settings.initial_reconciliation_confirmed
             ),
         )
-        counts = (
-            {
+        if area == "loans":
+            counts = {
                 "eligible_loans": result.eligible_loans,
                 "skipped_loans": result.skipped_loans,
             }
-            if area == "loans"
-            else {"eligible_transactions": result.eligible_transactions}
-        )
+        elif area == "investments":
+            counts = {
+                "eligible_groups": result.eligible_groups,
+                "skipped_positions": result.skipped_positions,
+                "incomplete_groups": result.incomplete_groups,
+            }
+        else:
+            counts = {"eligible_transactions": result.eligible_transactions}
         _logger.info(
             Event.SHEET_HOOK_COMPLETED,
             extra={
