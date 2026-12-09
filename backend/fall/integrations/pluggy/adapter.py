@@ -22,10 +22,12 @@ from pydantic import SecretStr
 from fall.application.ports import (
     BankTransactionsReader,
     Clock,
+    LoansReader,
     ProviderBankAccount,
     ProviderBankTransaction,
     ProviderItem,
     ProviderItemReader,
+    ProviderLoan,
     WidgetLaunchToken,
     WidgetTokenIssuer,
 )
@@ -298,7 +300,9 @@ class UrllibPluggyTransport:
             method=method,
         )
         try:
-            with self._opener.open(request, timeout=_REQUEST_TIMEOUT_SECONDS) as response:
+            with self._opener.open(
+                request, timeout=_REQUEST_TIMEOUT_SECONDS
+            ) as response:
                 try:
                     body = response.read()
                 except (URLError, TimeoutError, ConnectionError, IncompleteRead):
@@ -316,7 +320,9 @@ class UrllibPluggyTransport:
                     body = b""
                 return PluggyHttpResponse(
                     status_code=error.code,
-                    headers=dict(error.headers.items()) if error.headers is not None else {},
+                    headers=dict(error.headers.items())
+                    if error.headers is not None
+                    else {},
                     body=body,
                 )
             finally:
@@ -330,6 +336,7 @@ class PluggyAdapter(
     ProviderItemReader,
     ProviderAvailabilityReader,
     BankTransactionsReader,
+    LoansReader,
 ):
     """Implementa portas Pluggy sem expor payloads externos à aplicação."""
 
@@ -362,7 +369,9 @@ class PluggyAdapter(
         )
         token = response.get("accessToken")
         if not isinstance(token, str) or not token:
-            raise PluggyError("A Pluggy retornou uma resposta inválida para Connect Token.")
+            raise PluggyError(
+                "A Pluggy retornou uma resposta inválida para Connect Token."
+            )
         return WidgetLaunchToken(token, issued_at + _CONNECT_TOKEN_TTL)
 
     def get_item(self, item_id: UUID) -> ProviderItem:
@@ -433,7 +442,9 @@ class PluggyAdapter(
 
             for account in results:
                 if not isinstance(account, dict):
-                    raise PluggyError("A Pluggy retornou uma resposta inválida de contas.")
+                    raise PluggyError(
+                        "A Pluggy retornou uma resposta inválida de contas."
+                    )
                 account_id = _uuid_field(account.get("id"))
                 returned_item_id = _uuid_field(account.get("itemId"))
                 account_type = account.get("type")
@@ -446,7 +457,9 @@ class PluggyAdapter(
                     or (name is not None and not isinstance(name, str))
                     or not isinstance(currency_code, str)
                 ):
-                    raise PluggyError("A Pluggy retornou uma resposta inválida de contas.")
+                    raise PluggyError(
+                        "A Pluggy retornou uma resposta inválida de contas."
+                    )
                 accounts.append(
                     ProviderBankAccount(
                         id=account_id,
@@ -482,11 +495,15 @@ class PluggyAdapter(
                     or "://" in next_page
                 )
             ):
-                raise PluggyError("A Pluggy retornou uma resposta inválida de transações.")
+                raise PluggyError(
+                    "A Pluggy retornou uma resposta inválida de transações."
+                )
 
             for transaction in results:
                 if not isinstance(transaction, dict):
-                    raise PluggyError("A Pluggy retornou uma resposta inválida de transações.")
+                    raise PluggyError(
+                        "A Pluggy retornou uma resposta inválida de transações."
+                    )
                 transaction_id = _uuid_field(transaction.get("id"))
                 returned_account_id = _uuid_field(transaction.get("accountId"))
                 date = transaction.get("date")
@@ -505,7 +522,9 @@ class PluggyAdapter(
                     or not isinstance(currency_code, str)
                     or amount is None
                 ):
-                    raise PluggyError("A Pluggy retornou uma resposta inválida de transações.")
+                    raise PluggyError(
+                        "A Pluggy retornou uma resposta inválida de transações."
+                    )
                 transactions.append(
                     ProviderBankTransaction(
                         id=transaction_id,
@@ -522,11 +541,72 @@ class PluggyAdapter(
             if next_page is None:
                 break
             if next_page in seen_next:
-                raise PluggyError("A Pluggy retornou uma paginação inválida de transações.")
+                raise PluggyError(
+                    "A Pluggy retornou uma paginação inválida de transações."
+                )
             seen_next.add(next_page)
             path = f"/v2/transactions{next_page}"
 
         return tuple(transactions)
+
+    def list_loans(self, item_id: UUID) -> tuple[ProviderLoan, ...]:
+        api_key = self._get_api_key()
+        loans: list[ProviderLoan] = []
+        page = 1
+        total_pages: int | None = None
+        while total_pages is None or page <= total_pages:
+            query = urlencode({"itemId": str(item_id), "page": page, "pageSize": 500})
+            response = self._request_with_retries(
+                "GET", f"/loans?{query}", api_key=api_key, payload=None
+            )
+            results = response.get("results")
+            count = response.get("totalPages")
+            if (
+                not isinstance(results, list)
+                or type(count) is not int
+                or count < 0
+                or (count == 0 and results)
+                or response.get("page") != page
+                or (total_pages is not None and total_pages != count)
+            ):
+                raise PluggyError(
+                    "A Pluggy retornou uma página inválida de empréstimos."
+                )
+            total_pages = count
+            for loan in results:
+                if not isinstance(loan, dict):
+                    raise PluggyError("A Pluggy retornou um empréstimo inválido.")
+                loan_id = _uuid_field(loan.get("id"))
+                product_name = loan.get("productName")
+                currency = loan.get("currencyCode")
+                due_date = loan.get("dueDate")
+                if (
+                    loan_id is None
+                    or _uuid_field(loan.get("itemId")) != item_id
+                    or not isinstance(product_name, str)
+                    or not product_name.strip()
+                    or not isinstance(currency, str)
+                    or (due_date is not None and not isinstance(due_date, str))
+                ):
+                    raise PluggyError("A Pluggy retornou um empréstimo inválido.")
+                payments = loan.get("payments")
+                balance = (
+                    payments.get("contractOutstandingBalance")
+                    if isinstance(payments, dict)
+                    else None
+                )
+                loans.append(
+                    ProviderLoan(
+                        id=loan_id,
+                        product_name=product_name,
+                        currency_code=currency,
+                        contract_amount=_decimal_field(loan.get("contractAmount")),
+                        outstanding_balance=_decimal_field(balance),
+                        due_date=due_date,
+                    )
+                )
+            page += 1
+        return tuple(loans)
 
     def get_resource_availability(
         self, item_id: UUID
@@ -555,7 +635,9 @@ class PluggyAdapter(
         if is_open_finance is not True:
             return tuple(product_evidence.values())
 
-        resources, has_snapshot = self._get_open_finance_resources(item_id, api_key, item)
+        resources, has_snapshot = self._get_open_finance_resources(
+            item_id, api_key, item
+        )
         resource_evidence: list[ProviderAvailabilityEvidence] = []
         present_resource_types = {resource_type for resource_type, _ in resources}
         for resource_type, status in resources:
@@ -635,18 +717,26 @@ class PluggyAdapter(
                 or response_total_pages < 0
                 or (response_total_pages == 0 and results)
             ):
-                raise PluggyError("A Pluggy retornou uma resposta inválida de recursos.")
+                raise PluggyError(
+                    "A Pluggy retornou uma resposta inválida de recursos."
+                )
             if total_pages is None:
                 total_pages = response_total_pages
             elif response_total_pages != total_pages:
-                raise PluggyError("A Pluggy retornou uma resposta inválida de recursos.")
+                raise PluggyError(
+                    "A Pluggy retornou uma resposta inválida de recursos."
+                )
             for resource in results:
                 if not isinstance(resource, dict):
-                    raise PluggyError("A Pluggy retornou uma resposta inválida de recursos.")
+                    raise PluggyError(
+                        "A Pluggy retornou uma resposta inválida de recursos."
+                    )
                 resource_type = resource.get("type")
                 status = resource.get("status")
                 if not isinstance(resource_type, str) or not isinstance(status, str):
-                    raise PluggyError("A Pluggy retornou uma resposta inválida de recursos.")
+                    raise PluggyError(
+                        "A Pluggy retornou uma resposta inválida de recursos."
+                    )
                 resources.append((resource_type, status))
             page += 1
 
@@ -675,7 +765,9 @@ class PluggyAdapter(
             )
             api_key = response.get("apiKey")
             if not isinstance(api_key, str) or not api_key:
-                raise PluggyError("A Pluggy retornou uma resposta inválida para API Key.")
+                raise PluggyError(
+                    "A Pluggy retornou uma resposta inválida para API Key."
+                )
             self._api_key = SecretStr(api_key)
             self._api_key_expires_at = issued_at + _API_KEY_TTL
             return api_key
@@ -759,7 +851,11 @@ def _product_availability_from_item(
         products = item.get("products")
         if isinstance(products, list):
             for item_product in products:
-                product = _ITEM_PRODUCTS.get(item_product) if isinstance(item_product, str) else None
+                product = (
+                    _ITEM_PRODUCTS.get(item_product)
+                    if isinstance(item_product, str)
+                    else None
+                )
                 if product is not None and product not in explicit_products:
                     evidence[product] = ProviderAvailabilityEvidence(
                         product=product,
@@ -937,7 +1033,9 @@ def _raise_for_provider_status(response: PluggyHttpResponse, now: datetime) -> N
     if status in (401, 403):
         raise PluggyAuthenticationError("A Pluggy recusou a autenticação do servidor.")
     if status == 404:
-        raise PluggyResourceNotProvidedError("A Pluggy não forneceu o recurso solicitado.")
+        raise PluggyResourceNotProvidedError(
+            "A Pluggy não forneceu o recurso solicitado."
+        )
     if 400 <= status <= 499:
         raise PluggyValidationError("A Pluggy recusou os parâmetros enviados.")
     if not 200 <= status <= 299:
@@ -946,7 +1044,11 @@ def _raise_for_provider_status(response: PluggyHttpResponse, now: datetime) -> N
 
 def _retry_after_seconds(headers: Mapping[str, str], now: datetime) -> float | None:
     value = next(
-        (header_value for key, header_value in headers.items() if key.lower() == "retry-after"),
+        (
+            header_value
+            for key, header_value in headers.items()
+            if key.lower() == "retry-after"
+        ),
         None,
     )
     if value is None:

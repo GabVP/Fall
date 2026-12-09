@@ -22,22 +22,30 @@ class SheetHookSettings:
 
 def load_sheet_hook_settings(
     environ: Mapping[str, str] | None = None,
+    *,
+    state_variable: str = "FALL_SHEETS_HOOK_STATE_FILE",
 ) -> SheetHookSettings:
     values = os.environ if environ is None else environ
     item_raw = values.get("FALL_PLUGGY_ITEM_ID", "").strip()
     spreadsheet_id = values.get("FALL_SHEETS_SPREADSHEET_ID", "").strip()
     service_account_raw = values.get("FALL_GOOGLE_SERVICE_ACCOUNT_FILE", "").strip()
-    state_file_raw = values.get("FALL_SHEETS_HOOK_STATE_FILE", "").strip()
-    reconciliation_raw = values.get(
-        "FALL_SHEETS_INITIAL_RECONCILIATION_CONFIRMED", "false"
-    ).strip().lower()
+    state_file_raw = values.get(state_variable, "").strip()
+    reconciliation_raw = (
+        values.get("FALL_SHEETS_INITIAL_RECONCILIATION_CONFIRMED", "false")
+        .strip()
+        .lower()
+    )
 
     if not item_raw:
-        raise ConfigurationError("FALL_PLUGGY_ITEM_ID é obrigatória para o hook da planilha")
+        raise ConfigurationError(
+            "FALL_PLUGGY_ITEM_ID é obrigatória para o hook da planilha"
+        )
     try:
         item_id = UUID(item_raw)
     except ValueError:
-        raise ConfigurationError("FALL_PLUGGY_ITEM_ID deve ser um UUID válido") from None
+        raise ConfigurationError(
+            "FALL_PLUGGY_ITEM_ID deve ser um UUID válido"
+        ) from None
 
     if not _SPREADSHEET_ID.fullmatch(spreadsheet_id):
         raise ConfigurationError("FALL_SHEETS_SPREADSHEET_ID ausente ou inválido")
@@ -55,12 +63,12 @@ def load_sheet_hook_settings(
         )
 
     if not state_file_raw:
-        raise ConfigurationError("FALL_SHEETS_HOOK_STATE_FILE é obrigatória")
+        raise ConfigurationError(f"{state_variable} é obrigatória")
     state_file = Path(state_file_raw).expanduser()
     if not state_file.is_absolute():
-        raise ConfigurationError("FALL_SHEETS_HOOK_STATE_FILE deve ser um caminho absoluto")
+        raise ConfigurationError(f"{state_variable} deve ser um caminho absoluto")
     if _inside_git_repository(state_file):
-        raise ConfigurationError("FALL_SHEETS_HOOK_STATE_FILE deve ficar fora do repositório Git")
+        raise ConfigurationError(f"{state_variable} deve ficar fora do repositório Git")
 
     if reconciliation_raw not in {"true", "false"}:
         raise ConfigurationError(

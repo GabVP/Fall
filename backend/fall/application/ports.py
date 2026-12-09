@@ -85,4 +85,20 @@ class ProviderBankTransaction:
 class BankTransactionsReader(Protocol):
     def list_accounts(self, item_id: UUID) -> tuple[ProviderBankAccount, ...]: ...
 
-    def list_transactions(self, account_id: UUID) -> tuple[ProviderBankTransaction, ...]: ...
+    def list_transactions(
+        self, account_id: UUID
+    ) -> tuple[ProviderBankTransaction, ...]: ...
+
+
+@dataclass(frozen=True, repr=False)
+class ProviderLoan:
+    id: UUID
+    product_name: str
+    currency_code: str
+    contract_amount: Decimal | None
+    outstanding_balance: Decimal | None
+    due_date: str | None
+
+
+class LoansReader(Protocol):
+    def list_loans(self, item_id: UUID) -> tuple[ProviderLoan, ...]: ...

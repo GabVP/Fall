@@ -2,7 +2,9 @@ import logging
 from time import monotonic
 from uuid import uuid4
 
-from fall.application.sheet_hook import BankTransactionsSheetSync, SheetHookError
+from fall.application.loan_sheet_hook import LoansSheetSync
+from fall.application.sheet_hook import BankTransactionsSheetSync
+from fall.application.sheet_publication import SheetHookError
 from fall.config import ConfigurationError, load_settings
 from fall.integrations.google_sheets.adapter import GoogleSheetsAdapter, SheetsApiError
 from fall.integrations.pluggy.adapter import PluggyAdapter
@@ -15,6 +17,7 @@ from fall.observability import (
     run_id_context,
 )
 from fall.sheet_hook.configuration import load_sheet_hook_settings
+from fall.sheet_hook.loan_configuration import load_loan_creditors
 from fall.sheet_hook.state import JsonSheetHookState, SheetHookStateError
 
 
@@ -22,10 +25,27 @@ _logger = logging.getLogger(__name__)
 
 
 def main() -> None:
+    _run("bank_transactions")
+
+
+def loans_main() -> None:
+    _run("loans")
+
+
+def _run(area: str) -> None:
     try:
         settings = load_settings()
-        hook_settings = load_sheet_hook_settings()
+        hook_settings = load_sheet_hook_settings(
+            state_variable=(
+                "FALL_LOANS_HOOK_STATE_FILE"
+                if area == "loans"
+                else "FALL_SHEETS_HOOK_STATE_FILE"
+            )
+        )
         pluggy_credentials = PluggyCredentials.from_settings(settings)
+        creditors = (
+            load_loan_creditors(hook_settings.item_id) if area == "loans" else {}
+        )
     except (ConfigurationError, PluggyConfigurationError) as error:
         raise SystemExit(str(error)) from None
 
@@ -34,21 +54,36 @@ def main() -> None:
     started = monotonic()
     sheets: GoogleSheetsAdapter | None = None
     try:
-        _logger.info(Event.SHEET_HOOK_STARTED, extra={"environment": settings.environment})
+        _logger.info(
+            Event.SHEET_HOOK_STARTED, extra={"environment": settings.environment}
+        )
         pluggy = PluggyAdapter(pluggy_credentials)
         sheets = GoogleSheetsAdapter(hook_settings.service_account_file)
-        state = JsonSheetHookState(hook_settings.state_file)
-        result = BankTransactionsSheetSync(pluggy, sheets, state).run(
+        state = JsonSheetHookState(hook_settings.state_file, area=area)
+        sync = (
+            LoansSheetSync(pluggy, sheets, state, creditors)
+            if area == "loans"
+            else BankTransactionsSheetSync(pluggy, sheets, state)
+        )
+        result = sync.run(
             item_id=hook_settings.item_id,
             spreadsheet_id=hook_settings.spreadsheet_id,
             initial_reconciliation_confirmed=(
                 hook_settings.initial_reconciliation_confirmed
             ),
         )
+        counts = (
+            {
+                "eligible_loans": result.eligible_loans,
+                "skipped_loans": result.skipped_loans,
+            }
+            if area == "loans"
+            else {"eligible_transactions": result.eligible_transactions}
+        )
         _logger.info(
             Event.SHEET_HOOK_COMPLETED,
             extra={
-                "eligible_transactions": result.eligible_transactions,
+                **counts,
                 "newly_reserved_rows": result.newly_reserved_rows,
                 "rows_written": result.rows_written,
                 "duration_ms": max(0, int((monotonic() - started) * 1000)),

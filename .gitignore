@@ -18,3 +18,5 @@ dist/
 *.service-account.json
 google-service-account*.json
 fall-sheets-state.json*
+fall-loans-state.json*
+loan-creditors.json

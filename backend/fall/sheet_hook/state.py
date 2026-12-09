@@ -9,20 +9,35 @@ from pathlib import Path
 from typing import Any
 from uuid import UUID
 
-from fall.application.sheet_hook import ManagedSheetRow
+from fall.application.sheet_publication import ManagedSheetRow
 
 
 class SheetHookStateError(RuntimeError):
-    def __init__(self, message: str = "Não foi possível ler ou salvar o estado do hook.") -> None:
+    def __init__(
+        self, message: str = "Não foi possível ler ou salvar o estado do hook."
+    ) -> None:
         super().__init__(message)
 
 
 class JsonSheetHookState:
-    def __init__(self, path: Path) -> None:
+    def __init__(self, path: Path, *, area: str = "bank_transactions") -> None:
         if not path.is_absolute():
-            raise SheetHookStateError("O arquivo de estado do hook precisa usar caminho absoluto.")
+            raise SheetHookStateError(
+                "O arquivo de estado do hook precisa usar caminho absoluto."
+            )
         self._path = path
         self._lock_path = path.with_name(path.name + ".lock")
+        if area not in {"bank_transactions", "loans"}:
+            raise SheetHookStateError("A área do estado é inválida.")
+        self._area = area
+        self._first_row, self._last_row = (
+            (4, 203) if area == "bank_transactions" else (5, 16)
+        )
+        self._identity_fields = (
+            ("account_id", "transaction_id")
+            if area == "bank_transactions"
+            else ("item_id", "loan_id")
+        )
 
     @contextmanager
     def locked(self) -> Iterator[None]:
@@ -97,9 +112,15 @@ class JsonSheetHookState:
                 "O estado não tem verificações de integridade compatíveis; "
                 "concilie antes de substituir ou migrar o arquivo."
             )
-        if raw.get("spreadsheet_id") != spreadsheet_id or raw.get("item_id") != str(item_id):
+        if raw.get("spreadsheet_id") != spreadsheet_id or raw.get("item_id") != str(
+            item_id
+        ):
             raise SheetHookStateError(
                 "O destino ou item difere do estado existente; configure outro arquivo de estado."
+            )
+        if raw.get("area", "bank_transactions") != self._area:
+            raise SheetHookStateError(
+                "A área difere do estado existente; use um arquivo separado."
             )
         if raw.get("reconciled") is not True or not isinstance(raw.get("rows"), list):
             raise SheetHookStateError(
@@ -110,18 +131,20 @@ class JsonSheetHookState:
         occupied_rows: set[int] = set()
         for entry in raw["rows"]:
             if not isinstance(entry, dict):
-                raise SheetHookStateError("O estado do hook contém um registro inválido.")
-            account_id = _uuid(entry.get("account_id"))
-            transaction_id = _uuid(entry.get("transaction_id"))
+                raise SheetHookStateError(
+                    "O estado do hook contém um registro inválido."
+                )
+            scope_id = _uuid(entry.get(self._identity_fields[0]))
+            record_id = _uuid(entry.get(self._identity_fields[1]))
             row_number = entry.get("row_number")
             published = entry.get("published_fingerprint")
             pending = entry.get("pending_fingerprint")
             if (
-                account_id is None
-                or transaction_id is None
+                scope_id is None
+                or record_id is None
                 or type(row_number) is not int
-                or not 4 <= row_number <= 203
-                or (account_id, transaction_id) in mapping
+                or not self._first_row <= row_number <= self._last_row
+                or (scope_id, record_id) in mapping
                 or row_number in occupied_rows
                 or not _valid_fingerprint(published)
                 or not _valid_fingerprint(pending)
@@ -130,7 +153,9 @@ class JsonSheetHookState:
                 raise SheetHookStateError(
                     "O estado do hook contém uma identidade ou linha inválida."
                 )
-            mapping[(account_id, transaction_id)] = ManagedSheetRow(row_number, published, pending)
+            mapping[(scope_id, record_id)] = ManagedSheetRow(
+                row_number, published, pending
+            )
             occupied_rows.add(row_number)
         return mapping
 
@@ -142,18 +167,19 @@ class JsonSheetHookState:
     ) -> None:
         data = {
             "version": 2,
+            "area": self._area,
             "spreadsheet_id": spreadsheet_id,
             "item_id": str(item_id),
             "reconciled": True,
             "rows": [
                 {
-                    "account_id": str(account_id),
-                    "transaction_id": str(transaction_id),
+                    self._identity_fields[0]: str(scope_id),
+                    self._identity_fields[1]: str(record_id),
                     "row_number": row.row_number,
                     "published_fingerprint": row.published_fingerprint,
                     "pending_fingerprint": row.pending_fingerprint,
                 }
-                for (account_id, transaction_id), row in sorted(
+                for (scope_id, record_id), row in sorted(
                     rows.items(), key=lambda item: (str(item[0][0]), str(item[0][1]))
                 )
             ],
@@ -189,7 +215,9 @@ class JsonSheetHookState:
 
 
 def _valid_fingerprint(value: object) -> bool:
-    return value is None or (isinstance(value, str) and re.fullmatch(r"[0-9a-f]{64}", value) is not None)
+    return value is None or (
+        isinstance(value, str) and re.fullmatch(r"[0-9a-f]{64}", value) is not None
+    )
 
 
 def _uuid(value: Any) -> UUID | None:

@@ -61,6 +61,8 @@ class _OperationalFormatter(logging.Formatter):
             fields["status_code"] = status_code
         for name in (
             "eligible_transactions",
+            "eligible_loans",
+            "skipped_loans",
             "newly_reserved_rows",
             "rows_written",
             "duration_ms",

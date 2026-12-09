@@ -10,14 +10,18 @@ from google.auth.transport.requests import AuthorizedSession
 from google.oauth2 import service_account
 from requests import RequestException
 
-from fall.application.sheet_hook import SheetValueWrite
+from fall.application.sheet_publication import SheetValueWrite
 
 
 _SHEETS_SCOPE = "https://www.googleapis.com/auth/spreadsheets"
 _API_BASE_URL = "https://sheets.googleapis.com/v4/spreadsheets"
 _A1_WRITE_RANGE = re.compile(
-    r"^'Lançamentos'!([A-Z]+)([1-9][0-9]*):([A-Z]+)([1-9][0-9]*)$"
+    r"^'(Lançamentos|Dívidas e investimentos)'!([A-Z]+)([1-9][0-9]*):([A-Z]+)([1-9][0-9]*)$"
 )
+_WRITE_AREAS = {
+    "Lançamentos": (4, 203, {(0, 2), (3, 6)}),
+    "Dívidas e investimentos": (5, 16, {(0, 4), (6, 7)}),
+}
 
 
 class SheetsApiError(RuntimeError):
@@ -54,10 +58,14 @@ class GoogleSheetsAdapter:
                 timeout=20,
             )
         except (GoogleAuthError, RequestException):
-            raise SheetsApiError("Falha de comunicação ao ler a planilha Google.") from None
+            raise SheetsApiError(
+                "Falha de comunicação ao ler a planilha Google."
+            ) from None
         body = self._response_body(response)
         values = body.get("values", [])
-        if not isinstance(values, list) or any(not isinstance(row, list) for row in values):
+        if not isinstance(values, list) or any(
+            not isinstance(row, list) for row in values
+        ):
             raise SheetsApiError("A Google Sheets API retornou uma leitura inválida.")
         return tuple(tuple(row) for row in values)
 
@@ -66,13 +74,25 @@ class GoogleSheetsAdapter:
     ) -> None:
         if not data:
             return
-        sheet_id = self._sheet_id(spreadsheet_id)
-        requests = [_update_cells_request(item, sheet_id) for item in data]
+        sheet_ids: dict[str, int] = {}
+        requests = []
+        for item in data:
+            match = _A1_WRITE_RANGE.fullmatch(item.range)
+            if match is None:
+                raise SheetsApiError(
+                    "O intervalo de escrita está fora do escopo autorizado."
+                )
+            sheet_name = match.group(1)
+            if sheet_name not in sheet_ids:
+                sheet_ids[sheet_name] = self._sheet_id(spreadsheet_id, sheet_name)
+            requests.append(_update_cells_request(item, sheet_ids[sheet_name]))
         url = f"{_API_BASE_URL}/{quote(spreadsheet_id, safe='')}:batchUpdate"
         try:
             response = self._session.post(url, json={"requests": requests}, timeout=20)
         except (GoogleAuthError, RequestException):
-            raise SheetsApiError("Falha de comunicação ao publicar na planilha Google.") from None
+            raise SheetsApiError(
+                "Falha de comunicação ao publicar na planilha Google."
+            ) from None
         self._response_body(response)
 
     def close(self) -> None:
@@ -80,7 +100,7 @@ class GoogleSheetsAdapter:
         if callable(close):
             close()
 
-    def _sheet_id(self, spreadsheet_id: str) -> int:
+    def _sheet_id(self, spreadsheet_id: str, sheet_name: str) -> int:
         url = f"{_API_BASE_URL}/{quote(spreadsheet_id, safe='')}"
         try:
             response = self._session.get(
@@ -99,7 +119,7 @@ class GoogleSheetsAdapter:
         matches = []
         for sheet in sheets:
             properties = sheet.get("properties") if isinstance(sheet, dict) else None
-            if isinstance(properties, dict) and properties.get("title") == "Lançamentos":
+            if isinstance(properties, dict) and properties.get("title") == sheet_name:
                 matches.append(properties.get("sheetId"))
         if len(matches) != 1 or type(matches[0]) is not int:
             raise SheetsApiError("A planilha Google não contém a aba autorizada.")
@@ -120,7 +140,9 @@ class GoogleSheetsAdapter:
         try:
             body = response.json()
         except (TypeError, ValueError):
-            raise SheetsApiError("A Google Sheets API retornou uma resposta inválida.") from None
+            raise SheetsApiError(
+                "A Google Sheets API retornou uma resposta inválida."
+            ) from None
         if not isinstance(body, dict):
             raise SheetsApiError("A Google Sheets API retornou uma resposta inválida.")
         return body
@@ -133,24 +155,29 @@ class SheetsResponse(Protocol):
 
 
 class SheetsSession(Protocol):
-    def get(self, url: str, *, params: dict[str, str], timeout: float) -> SheetsResponse: ...
+    def get(
+        self, url: str, *, params: dict[str, str], timeout: float
+    ) -> SheetsResponse: ...
 
-    def post(self, url: str, *, json: dict[str, object], timeout: float) -> SheetsResponse: ...
+    def post(
+        self, url: str, *, json: dict[str, object], timeout: float
+    ) -> SheetsResponse: ...
 
 
 def _update_cells_request(item: SheetValueWrite, sheet_id: int) -> dict[str, object]:
     match = _A1_WRITE_RANGE.fullmatch(item.range)
     if match is None:
         raise SheetsApiError("O intervalo de escrita está fora do escopo autorizado.")
-    first_column, first_row, last_column, last_row = match.groups()
+    sheet_name, first_column, first_row, last_column, last_row = match.groups()
+    allowed_first, allowed_last, allowed_columns = _WRITE_AREAS[sheet_name]
     row_start = int(first_row)
     row_end = int(last_row)
     start_column = _column_index(first_column)
     end_column = _column_index(last_column) + 1
     if (
         row_start != row_end
-        or not 4 <= row_start <= 203
-        or (start_column, end_column) not in {(0, 2), (3, 6)}
+        or not allowed_first <= row_start <= allowed_last
+        or (start_column, end_column) not in allowed_columns
         or len(item.values) != 1
         or len(item.values[0]) != end_column - start_column
     ):
