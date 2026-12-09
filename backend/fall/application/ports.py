@@ -2,6 +2,7 @@
 
 from dataclasses import dataclass, field
 from datetime import datetime
+from decimal import Decimal
 from typing import Protocol, TypeVar
 from uuid import UUID
 
@@ -59,3 +60,29 @@ class ProviderItemReader(Protocol):
     """Consulta um item externo conhecido sem expor o payload ao caso de uso."""
 
     def get_item(self, item_id: UUID) -> ProviderItem: ...
+
+
+@dataclass(frozen=True, repr=False)
+class ProviderBankAccount:
+    id: UUID = field(repr=False)
+    type: str
+    name: str | None = field(repr=False)
+    currency_code: str
+
+
+@dataclass(frozen=True, repr=False)
+class ProviderBankTransaction:
+    id: UUID = field(repr=False)
+    account_id: UUID = field(repr=False)
+    date: str = field(repr=False)
+    status: str
+    type: str
+    description: str = field(repr=False)
+    currency_code: str
+    amount: Decimal = field(repr=False)
+
+
+class BankTransactionsReader(Protocol):
+    def list_accounts(self, item_id: UUID) -> tuple[ProviderBankAccount, ...]: ...
+
+    def list_transactions(self, account_id: UUID) -> tuple[ProviderBankTransaction, ...]: ...

@@ -18,6 +18,7 @@ run_id_context: ContextVar[UUID | None] = ContextVar("fall_run_id", default=None
 class Component(StrEnum):
     API = "api"
     WORKER = "worker"
+    SHEET_HOOK = "sheet_hook"
 
 
 class Event(StrEnum):
@@ -25,6 +26,9 @@ class Event(StrEnum):
     REQUEST_FINISHED = "request_finished"
     WORKER_STARTED = "worker_started"
     WORKER_FAILED = "worker_failed"
+    SHEET_HOOK_STARTED = "sheet_hook_started"
+    SHEET_HOOK_COMPLETED = "sheet_hook_completed"
+    SHEET_HOOK_FAILED = "sheet_hook_failed"
 
 
 _LEVELS = (
@@ -55,6 +59,24 @@ class _OperationalFormatter(logging.Formatter):
         status_code = getattr(record, "status_code", None)
         if type(status_code) is int and 100 <= status_code <= 599:
             fields["status_code"] = status_code
+        for name in (
+            "eligible_transactions",
+            "newly_reserved_rows",
+            "rows_written",
+            "duration_ms",
+        ):
+            value = getattr(record, name, None)
+            if type(value) is int and value >= 0:
+                fields[name] = value
+        failure_kind = getattr(record, "failure_kind", None)
+        if isinstance(failure_kind, str) and failure_kind in {
+            "pluggy",
+            "google_sheets",
+            "state",
+            "mapping",
+            "internal",
+        }:
+            fields["failure_kind"] = failure_kind
         request_id = request_id_context.get()
         if isinstance(request_id, UUID):
             fields["request_id"] = request_id.hex

@@ -4,20 +4,26 @@ import json
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
+from decimal import Decimal, InvalidOperation
 from email.utils import parsedate_to_datetime
 from http.client import IncompleteRead
+from math import isfinite
 from random import uniform
 from threading import Lock
 from time import sleep as time_sleep
 from typing import Protocol
 from urllib.error import HTTPError, URLError
+from urllib.parse import urlencode
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 from uuid import UUID
 
 from pydantic import SecretStr
 
 from fall.application.ports import (
+    BankTransactionsReader,
     Clock,
+    ProviderBankAccount,
+    ProviderBankTransaction,
     ProviderItem,
     ProviderItemReader,
     WidgetLaunchToken,
@@ -48,6 +54,7 @@ _API_KEY_TTL = timedelta(hours=2)
 _CONNECT_TOKEN_TTL = timedelta(minutes=30)
 _REQUEST_TIMEOUT_SECONDS = 10
 _RESOURCE_PAGE_SIZE = 500
+_ACCOUNT_PAGE_SIZE = 500
 
 _PRODUCT_STATUS_FIELDS = {
     "accounts": AvailabilityProduct.ACCOUNTS,
@@ -318,7 +325,12 @@ class UrllibPluggyTransport:
             raise PluggyTransientError() from None
 
 
-class PluggyAdapter(WidgetTokenIssuer, ProviderItemReader, ProviderAvailabilityReader):
+class PluggyAdapter(
+    WidgetTokenIssuer,
+    ProviderItemReader,
+    ProviderAvailabilityReader,
+    BankTransactionsReader,
+):
     """Implementa portas Pluggy sem expor payloads externos à aplicação."""
 
     def __init__(
@@ -391,6 +403,130 @@ class PluggyAdapter(WidgetTokenIssuer, ProviderItemReader, ProviderAvailabilityR
             status=status,
             execution_status=execution_status,
         )
+
+    def list_accounts(self, item_id: UUID) -> tuple[ProviderBankAccount, ...]:
+        api_key = self._get_api_key()
+        accounts: list[ProviderBankAccount] = []
+        page = 1
+        total_pages: int | None = None
+        while total_pages is None or page <= total_pages:
+            query = urlencode(
+                {"itemId": str(item_id), "page": page, "pageSize": _ACCOUNT_PAGE_SIZE}
+            )
+            response = self._request_with_retries(
+                "GET", f"/accounts?{query}", api_key=api_key, payload=None
+            )
+            results = response.get("results")
+            response_total_pages = response.get("totalPages")
+            if (
+                not isinstance(results, list)
+                or isinstance(response_total_pages, bool)
+                or not isinstance(response_total_pages, int)
+                or response_total_pages < 0
+                or (response_total_pages == 0 and results)
+            ):
+                raise PluggyError("A Pluggy retornou uma resposta inválida de contas.")
+            if total_pages is None:
+                total_pages = response_total_pages
+            elif response_total_pages != total_pages:
+                raise PluggyError("A Pluggy retornou uma resposta inválida de contas.")
+
+            for account in results:
+                if not isinstance(account, dict):
+                    raise PluggyError("A Pluggy retornou uma resposta inválida de contas.")
+                account_id = _uuid_field(account.get("id"))
+                returned_item_id = _uuid_field(account.get("itemId"))
+                account_type = account.get("type")
+                name = account.get("name")
+                currency_code = account.get("currencyCode")
+                if (
+                    account_id is None
+                    or returned_item_id != item_id
+                    or not isinstance(account_type, str)
+                    or (name is not None and not isinstance(name, str))
+                    or not isinstance(currency_code, str)
+                ):
+                    raise PluggyError("A Pluggy retornou uma resposta inválida de contas.")
+                accounts.append(
+                    ProviderBankAccount(
+                        id=account_id,
+                        type=account_type,
+                        name=name,
+                        currency_code=currency_code,
+                    )
+                )
+            page += 1
+
+        return tuple(accounts)
+
+    def list_transactions(
+        self, account_id: UUID
+    ) -> tuple[ProviderBankTransaction, ...]:
+        api_key = self._get_api_key()
+        path = f"/v2/transactions?{urlencode({'accountId': str(account_id)})}"
+        transactions: list[ProviderBankTransaction] = []
+        seen_next: set[str] = set()
+        while True:
+            response = self._request_with_retries(
+                "GET", path, api_key=api_key, payload=None
+            )
+            results = response.get("results")
+            next_page = response.get("next")
+            if not isinstance(results, list) or (
+                next_page is not None
+                and (
+                    not isinstance(next_page, str)
+                    or not next_page.startswith("?")
+                    or "\r" in next_page
+                    or "\n" in next_page
+                    or "://" in next_page
+                )
+            ):
+                raise PluggyError("A Pluggy retornou uma resposta inválida de transações.")
+
+            for transaction in results:
+                if not isinstance(transaction, dict):
+                    raise PluggyError("A Pluggy retornou uma resposta inválida de transações.")
+                transaction_id = _uuid_field(transaction.get("id"))
+                returned_account_id = _uuid_field(transaction.get("accountId"))
+                date = transaction.get("date")
+                status = transaction.get("status")
+                transaction_type = transaction.get("type")
+                description = transaction.get("description")
+                currency_code = transaction.get("currencyCode")
+                amount = _decimal_field(transaction.get("amount"))
+                if (
+                    transaction_id is None
+                    or returned_account_id != account_id
+                    or not isinstance(date, str)
+                    or not isinstance(status, str)
+                    or not isinstance(transaction_type, str)
+                    or not isinstance(description, str)
+                    or not isinstance(currency_code, str)
+                    or amount is None
+                ):
+                    raise PluggyError("A Pluggy retornou uma resposta inválida de transações.")
+                transactions.append(
+                    ProviderBankTransaction(
+                        id=transaction_id,
+                        account_id=returned_account_id,
+                        date=date,
+                        status=status,
+                        type=transaction_type,
+                        description=description,
+                        currency_code=currency_code,
+                        amount=amount,
+                    )
+                )
+
+            if next_page is None:
+                break
+            if next_page in seen_next:
+                raise PluggyError("A Pluggy retornou uma paginação inválida de transações.")
+            seen_next.add(next_page)
+            path = f"/v2/transactions{next_page}"
+
+        return tuple(transactions)
 
     def get_resource_availability(
         self, item_id: UUID
@@ -691,6 +827,27 @@ def _product_availability_from_item(
             evidence[warning.product] = warning
 
     return evidence
+
+
+def _uuid_field(value: object) -> UUID | None:
+    if not isinstance(value, str):
+        return None
+    try:
+        return UUID(value)
+    except ValueError:
+        return None
+
+
+def _decimal_field(value: object) -> Decimal | None:
+    if isinstance(value, bool) or not isinstance(value, (int, float, Decimal)):
+        return None
+    if isinstance(value, float) and not isfinite(value):
+        return None
+    try:
+        amount = Decimal(str(value))
+    except (InvalidOperation, ValueError):
+        return None
+    return amount if amount.is_finite() else None
 
 
 def _open_finance_warning_evidence(
