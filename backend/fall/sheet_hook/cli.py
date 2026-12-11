@@ -1,26 +1,27 @@
 import logging
+from math import ceil
 from time import monotonic
 from uuid import uuid4
 
-from fall.application.investment_sheet_hook import InvestmentsSheetSync
-from fall.application.loan_sheet_hook import LoansSheetSync
-from fall.application.sheet_hook import BankTransactionsSheetSync
-from fall.application.sheet_publication import SheetHookError
 from fall.config import ConfigurationError, load_settings
-from fall.integrations.google_sheets.adapter import GoogleSheetsAdapter, SheetsApiError
+from fall.integrations.google_sheets.adapter import GoogleSheetsAdapter
 from fall.integrations.pluggy.adapter import PluggyAdapter
 from fall.integrations.pluggy.configuration import PluggyCredentials
-from fall.integrations.pluggy.errors import PluggyConfigurationError, PluggyError
-from fall.observability import (
-    Component,
-    Event,
-    configure_logging,
-    run_id_context,
+from fall.integrations.pluggy.errors import PluggyConfigurationError
+from fall.integrations.retry_wait import RetryDeferredError
+from fall.observability import Component, Event, configure_logging, run_id_context
+from fall.sheet_hook.retry_gate import RetryGate
+from fall.sheet_hook.runtime import (
+    SourceNotReadyError,
+    ensure_source_ready,
+    execute_area,
+    failure_kind,
+    load_area_configuration,
+    journal_path,
+    operation_limit,
+    retry_sleep,
+    validate_paths,
 )
-from fall.sheet_hook.configuration import load_sheet_hook_settings
-from fall.sheet_hook.loan_configuration import load_loan_creditors
-from fall.sheet_hook.source_labels import load_confirmed_source_labels
-from fall.sheet_hook.state import JsonSheetHookState, SheetHookStateError
 
 
 _logger = logging.getLogger(__name__)
@@ -38,104 +39,68 @@ def investments_main() -> None:
     _run("investments")
 
 
-def _run(area: str) -> None:
+def _run(name: str) -> None:
     try:
         settings = load_settings()
-        hook_settings = load_sheet_hook_settings(
-            state_variable={
-                "bank_transactions": "FALL_SHEETS_HOOK_STATE_FILE",
-                "loans": "FALL_LOANS_HOOK_STATE_FILE",
-                "investments": "FALL_INVESTMENTS_HOOK_STATE_FILE",
-            }[area]
-        )
-        pluggy_credentials = PluggyCredentials.from_settings(settings)
-        creditors = (
-            load_loan_creditors(hook_settings.item_id) if area == "loans" else {}
-        )
-        institutions = (
-            load_confirmed_source_labels(
-                hook_settings.item_id,
-                variable="FALL_INVESTMENTS_INSTITUTIONS_FILE",
-                collection="institutions",
-                identity_field="investment_id",
-                label_field="institution",
-                required=False,
-            )
-            if area == "investments"
-            else {}
-        )
+        area = load_area_configuration(name)
+        credentials = PluggyCredentials.from_settings(settings)
+        lock_timeout = operation_limit("FALL_SHEETS_LOCK_TIMEOUT_SECONDS", 30)
+        retry_limit = operation_limit("FALL_SHEETS_RETRY_WAIT_LIMIT_SECONDS", 60)
+        journal = journal_path()
+        validate_paths((area,), journal)
+    except KeyboardInterrupt:
+        raise SystemExit(130) from None
     except (ConfigurationError, PluggyConfigurationError) as error:
         raise SystemExit(str(error)) from None
+    except Exception:
+        raise SystemExit(
+            "Não foi possível validar a configuração operacional."
+        ) from None
 
     configure_logging(Component.SHEET_HOOK)
-    run_token = run_id_context.set(uuid4())
+    token = run_id_context.set(uuid4())
     started = monotonic()
-    sheets: GoogleSheetsAdapter | None = None
+    sheets = None
     try:
-        _logger.info(
-            Event.SHEET_HOOK_STARTED, extra={"environment": settings.environment}
-        )
-        pluggy = PluggyAdapter(pluggy_credentials)
-        sheets = GoogleSheetsAdapter(hook_settings.service_account_file)
-        state = JsonSheetHookState(hook_settings.state_file, area=area)
-        if area == "loans":
-            sync = LoansSheetSync(pluggy, sheets, state, creditors)
-        elif area == "investments":
-            sync = InvestmentsSheetSync(pluggy, sheets, state, institutions)
-        else:
-            sync = BankTransactionsSheetSync(pluggy, sheets, state)
-        result = sync.run(
-            item_id=hook_settings.item_id,
-            spreadsheet_id=hook_settings.spreadsheet_id,
-            initial_reconciliation_confirmed=(
-                hook_settings.initial_reconciliation_confirmed
-            ),
-        )
-        if area == "loans":
-            counts = {
-                "eligible_loans": result.eligible_loans,
-                "skipped_loans": result.skipped_loans,
-            }
-        elif area == "investments":
-            counts = {
-                "eligible_groups": result.eligible_groups,
-                "skipped_positions": result.skipped_positions,
-                "incomplete_groups": result.incomplete_groups,
-            }
-        else:
-            counts = {"eligible_transactions": result.eligible_transactions}
-        _logger.info(
-            Event.SHEET_HOOK_COMPLETED,
-            extra={
-                **counts,
-                "newly_reserved_rows": result.newly_reserved_rows,
-                "rows_written": result.rows_written,
-                "duration_ms": max(0, int((monotonic() - started) * 1000)),
-            },
-        )
+        with RetryGate(
+            journal, area.settings.item_id, area.settings.spreadsheet_id, lock_timeout
+        ).locked():
+            _logger.info(
+                Event.SHEET_HOOK_STARTED, extra={"environment": settings.environment}
+            )
+            pluggy = PluggyAdapter(credentials, sleep=retry_sleep(retry_limit))
+            sheets = GoogleSheetsAdapter(
+                area.settings.service_account_file, retry_wait_limit_seconds=retry_limit
+            )
+            ensure_source_ready(
+                name, pluggy.get_resource_availability(area.settings.item_id)
+            )
+            counts = execute_area(area, pluggy, sheets, lock_timeout)
+            _logger.info(
+                Event.SHEET_HOOK_COMPLETED,
+                extra={**counts, "duration_ms": int((monotonic() - started) * 1000)},
+            )
+    except KeyboardInterrupt:
+        _logger.error(Event.SHEET_HOOK_FAILED, extra={"failure_kind": "interrupted"})
+        raise SystemExit(130) from None
     except Exception as error:
-        if isinstance(error, PluggyError):
-            failure_kind = "pluggy"
-        elif isinstance(error, SheetsApiError):
-            failure_kind = "google_sheets"
-        elif isinstance(error, SheetHookStateError):
-            failure_kind = "state"
-        elif isinstance(error, SheetHookError):
-            failure_kind = "mapping"
-        else:
-            failure_kind = "internal"
-        _logger.error(
-            Event.SHEET_HOOK_FAILED,
-            extra={
-                "duration_ms": max(0, int((monotonic() - started) * 1000)),
-                "failure_kind": failure_kind,
-            },
-        )
+        extra = {
+            "duration_ms": int((monotonic() - started) * 1000),
+            "failure_kind": failure_kind(error),
+        }
+        if isinstance(error, SourceNotReadyError):
+            extra["availability_state"] = error.state.value
+        if (
+            isinstance(error, RetryDeferredError)
+            and error.retry_after_seconds is not None
+        ):
+            extra["retry_after_seconds"] = ceil(error.retry_after_seconds)
+        _logger.error(Event.SHEET_HOOK_FAILED, extra=extra)
         raise SystemExit(1) from None
     finally:
         if sheets is not None:
             sheets.close()
-        run_id_context.reset(run_token)
+        run_id_context.reset(token)
 
 
 if __name__ == "__main__":

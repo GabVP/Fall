@@ -1,8 +1,5 @@
 import json
-import os
 import re
-import tempfile
-import time
 from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
 from datetime import datetime
@@ -11,6 +8,7 @@ from typing import Any
 from uuid import UUID
 
 from fall.application.sheet_publication import ManagedSheetRow
+from fall.sheet_hook.private_files import FileLockError, locked_file, write_private_json
 
 
 class SheetHookStateError(RuntimeError):
@@ -21,11 +19,18 @@ class SheetHookStateError(RuntimeError):
 
 
 class JsonSheetHookState:
-    def __init__(self, path: Path, *, area: str = "bank_transactions") -> None:
+    def __init__(
+        self,
+        path: Path,
+        *,
+        area: str = "bank_transactions",
+        lock_timeout_seconds: float = 30,
+    ) -> None:
         if not path.is_absolute():
             raise SheetHookStateError(
                 "O arquivo de estado do hook precisa usar caminho absoluto."
             )
+        self._lock_timeout_seconds = lock_timeout_seconds
         self._path = path
         self._lock_path = path.with_name(path.name + ".lock")
         areas = {
@@ -41,53 +46,12 @@ class JsonSheetHookState:
     @contextmanager
     def locked(self) -> Iterator[None]:
         try:
-            self._path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-            lock_file = self._lock_path.open("a+b")
-        except OSError:
-            raise SheetHookStateError() from None
-
-        acquired = False
-        try:
-            if os.name == "nt":
-                import msvcrt
-
-                lock_file.seek(0, os.SEEK_END)
-                if lock_file.tell() == 0:
-                    lock_file.write(b"\0")
-                    lock_file.flush()
-                lock_file.seek(0)
-                while True:
-                    try:
-                        msvcrt.locking(lock_file.fileno(), msvcrt.LK_NBLCK, 1)
-                        break
-                    except OSError:
-                        time.sleep(0.1)
-            else:
-                import fcntl
-
-                fcntl.flock(lock_file.fileno(), fcntl.LOCK_EX)
-            acquired = True
-            yield
-        except OSError:
-            if not acquired:
-                raise SheetHookStateError() from None
-            raise
-        finally:
-            if acquired:
-                try:
-                    if os.name == "nt":
-                        import msvcrt
-
-                        lock_file.seek(0)
-                        msvcrt.locking(lock_file.fileno(), msvcrt.LK_UNLCK, 1)
-                    else:
-                        import fcntl
-
-                        fcntl.flock(lock_file.fileno(), fcntl.LOCK_UN)
-                finally:
-                    lock_file.close()
-            else:
-                lock_file.close()
+            with locked_file(self._lock_path, self._lock_timeout_seconds):
+                yield
+        except FileLockError:
+            raise SheetHookStateError(
+                "O lock do estado está ocupado ou indisponível."
+            ) from None
 
     def load(
         self,
@@ -228,33 +192,9 @@ class JsonSheetHookState:
                 )
             ],
         }
-        descriptor: int | None = None
-        temp_name: str | None = None
         try:
-            self._path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-            descriptor, temp_name = tempfile.mkstemp(
-                prefix=self._path.name + ".", suffix=".tmp", dir=self._path.parent
-            )
-            os.chmod(temp_name, 0o600)
-            temp_file_handle = os.fdopen(
-                descriptor, "w", encoding="utf-8", newline="\n"
-            )
-            descriptor = None
-            with temp_file_handle as temp_file:
-                json.dump(data, temp_file, ensure_ascii=False, separators=(",", ":"))
-                temp_file.write("\n")
-                temp_file.flush()
-                os.fsync(temp_file.fileno())
-            os.replace(temp_name, self._path)
-            os.chmod(self._path, 0o600)
+            write_private_json(self._path, data)
         except (OSError, TypeError, ValueError):
-            try:
-                if descriptor is not None:
-                    os.close(descriptor)
-                if temp_name is not None:
-                    Path(temp_name).unlink(missing_ok=True)
-            except OSError:
-                pass
             raise SheetHookStateError() from None
 
 

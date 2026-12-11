@@ -19,7 +19,7 @@ from fall.application.sheet_publication import (
 )
 
 
-_LAYOUT = SheetLayout(
+INVESTMENT_LAYOUT = SheetLayout(
     "Dívidas e investimentos",
     23,
     (
@@ -94,7 +94,7 @@ class InvestmentsSheetSync:
         institutions: Mapping[UUID, str],
     ) -> None:
         self._source = source
-        self._publisher = ManagedSheetPublisher(sheet, state, _LAYOUT)
+        self._publisher = ManagedSheetPublisher(sheet, state, INVESTMENT_LAYOUT)
         self._institutions = institutions
 
     def run(

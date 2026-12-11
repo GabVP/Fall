@@ -17,7 +17,7 @@ from fall.application.sheet_publication import (
 
 _SHEETS_EPOCH = date(1899, 12, 30)
 _SAO_PAULO = ZoneInfo("America/Sao_Paulo")
-_BANK_LAYOUT = SheetLayout(
+BANK_LAYOUT = SheetLayout(
     "Lançamentos",
     3,
     (
@@ -59,7 +59,7 @@ class BankTransactionsSheetSync:
         self, source: BankTransactionsReader, sheet: SheetGateway, state: SheetHookState
     ) -> None:
         self._source = source
-        self._publisher = ManagedSheetPublisher(sheet, state, _BANK_LAYOUT)
+        self._publisher = ManagedSheetPublisher(sheet, state, BANK_LAYOUT)
 
     def run(
         self,

@@ -16,7 +16,7 @@ from fall.application.sheet_publication import (
 )
 
 
-_LOAN_LAYOUT = SheetLayout(
+LOAN_LAYOUT = SheetLayout(
     "Dívidas e investimentos",
     4,
     (
@@ -57,7 +57,7 @@ class LoansSheetSync:
         creditors: Mapping[UUID, str],
     ) -> None:
         self._source = source
-        self._publisher = ManagedSheetPublisher(sheet, state, _LOAN_LAYOUT)
+        self._publisher = ManagedSheetPublisher(sheet, state, LOAN_LAYOUT)
         self._creditors = creditors
 
     def run(

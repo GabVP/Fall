@@ -113,14 +113,7 @@ class ManagedSheetPublisher:
                 raise SheetHookError(
                     "A primeira publicação exige backup e conciliação humana confirmados."
                 )
-            headers = self._sheet.read_values(
-                spreadsheet_id,
-                f"'{layout.sheet_name}'!A{layout.header_row}:{chr(64 + len(layout.headers))}{layout.header_row}",
-            )
-            if headers != (layout.headers,):
-                raise SheetHookError(
-                    "Os cabeçalhos diferem do mapeamento aprovado; nenhuma linha foi escrita."
-                )
+            self._verify_headers(spreadsheet_id)
             existing_rows = self._sheet.read_values(spreadsheet_id, layout.read_range)
             records = tuple(read_records())
             if any(len(record.values) != len(layout.headers) for record in records):
@@ -269,6 +262,35 @@ class ManagedSheetPublisher:
                 )
             self._state.save(spreadsheet_id, item_id, row_mapping)
             return SheetPublicationResult(len(records), len(new_records), len(records))
+
+    def check(
+        self,
+        *,
+        item_id: UUID,
+        spreadsheet_id: str,
+        initial_reconciliation_confirmed: bool,
+    ) -> None:
+        with self._state.locked():
+            mapping = self._state.load(spreadsheet_id, item_id)
+            if mapping is None and not initial_reconciliation_confirmed:
+                raise SheetHookError(
+                    "A primeira publicação exige backup e conciliação humana confirmados."
+                )
+            self._verify_headers(spreadsheet_id)
+            rows = self._sheet.read_values(spreadsheet_id, self._layout.read_range)
+            self._verify_managed_rows(rows, mapping or {})
+            self._verify_unique_fingerprints(rows, mapping or {})
+
+    def _verify_headers(self, spreadsheet_id: str) -> None:
+        layout = self._layout
+        headers = self._sheet.read_values(
+            spreadsheet_id,
+            f"'{layout.sheet_name}'!A{layout.header_row}:{chr(64 + len(layout.headers))}{layout.header_row}",
+        )
+        if headers != (layout.headers,):
+            raise SheetHookError(
+                "Os cabeçalhos diferem do mapeamento aprovado; nenhuma linha foi escrita."
+            )
 
     def _fingerprint(self, row: Sequence[object]) -> str:
         cells = list(row) + [""] * (len(self._layout.headers) - len(row))

@@ -11,7 +11,9 @@ from uuid import UUID
 from fall.config import Environment
 
 
-request_id_context: ContextVar[UUID | None] = ContextVar("fall_request_id", default=None)
+request_id_context: ContextVar[UUID | None] = ContextVar(
+    "fall_request_id", default=None
+)
 run_id_context: ContextVar[UUID | None] = ContextVar("fall_run_id", default=None)
 
 
@@ -29,6 +31,9 @@ class Event(StrEnum):
     SHEET_HOOK_STARTED = "sheet_hook_started"
     SHEET_HOOK_COMPLETED = "sheet_hook_completed"
     SHEET_HOOK_FAILED = "sheet_hook_failed"
+    SHEET_HOOK_CHECKED = "sheet_hook_checked"
+    SHEET_HOOK_AREA_COMPLETED = "sheet_hook_area_completed"
+    SHEET_HOOK_INCOMPLETE = "sheet_hook_incomplete"
 
 
 _LEVELS = (
@@ -45,7 +50,9 @@ class _OperationalFormatter(logging.Formatter):
         self.component = component
 
     def format(self, record: logging.LogRecord) -> str:
-        level = next((name for limit, name in _LEVELS if record.levelno >= limit), "DEBUG")
+        level = next(
+            (name for limit, name in _LEVELS if record.levelno >= limit), "DEBUG"
+        )
         event = record.msg.value if isinstance(record.msg, Event) else "runtime_event"
         fields: dict[str, str | int] = {
             "timestamp": datetime.fromtimestamp(record.created, UTC).isoformat(),
@@ -69,6 +76,9 @@ class _OperationalFormatter(logging.Formatter):
             "newly_reserved_rows",
             "rows_written",
             "duration_ms",
+            "areas_checked",
+            "areas_completed",
+            "retry_after_seconds",
         ):
             value = getattr(record, name, None)
             if type(value) is int and value >= 0:
@@ -80,8 +90,37 @@ class _OperationalFormatter(logging.Formatter):
             "state",
             "mapping",
             "internal",
+            "source",
+            "retry_deferred",
+            "configuration",
+            "interrupted",
         }:
             fields["failure_kind"] = failure_kind
+        allowed_fields = {
+            "hook_area": {"bank_transactions", "loans", "investments"},
+            "check_mode": {"local", "connected"},
+            "availability_state": {
+                "available",
+                "not_provided",
+                "pending_authorization",
+                "temporarily_unavailable",
+                "not_collected",
+                "failed",
+            },
+            "last_run_status": {
+                "none",
+                "running",
+                "completed",
+                "partial",
+                "failed",
+                "interrupted",
+                "incomplete",
+            },
+        }
+        for name, allowed in allowed_fields.items():
+            value = getattr(record, name, None)
+            if isinstance(value, str) and value in allowed:
+                fields[name] = value
         request_id = request_id_context.get()
         if isinstance(request_id, UUID):
             fields["request_id"] = request_id.hex
@@ -97,9 +136,14 @@ def configure_logging(component: Component) -> None:
         {
             "version": 1,
             "disable_existing_loggers": False,
-            "formatters": {"operational": {"()": _OperationalFormatter, "component": component}},
+            "formatters": {
+                "operational": {"()": _OperationalFormatter, "component": component}
+            },
             "handlers": {
-                "console": {"class": "logging.StreamHandler", "formatter": "operational"},
+                "console": {
+                    "class": "logging.StreamHandler",
+                    "formatter": "operational",
+                },
                 "discard": {"class": "logging.NullHandler"},
             },
             "root": {"level": "INFO", "handlers": ["console"]},

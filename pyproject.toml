@@ -25,6 +25,8 @@ fall-provision-user = "fall.provision_user:main"
 fall-sheet-hook = "fall.sheet_hook.cli:main"
 fall-sheet-loans = "fall.sheet_hook.cli:loans_main"
 fall-sheet-investments = "fall.sheet_hook.cli:investments_main"
+fall-sheet-check = "fall.sheet_hook.operations:check_main"
+fall-sheet-run = "fall.sheet_hook.operations:run_main"
 fall-worker = "fall.worker.main:main"
 
 [dependency-groups]
