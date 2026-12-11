@@ -15,3 +15,11 @@ dist/
 .env
 .env.*
 !.env.example
+*.service-account.json
+google-service-account*.json
+fall-sheets-state.json*
+fall-loans-state.json*
+loan-creditors.json
+fall-investments-state.json*
+investment-institutions.json
+fall-run-state.json*

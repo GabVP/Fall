@@ -1,0 +1,26 @@
+[Unit]
+Description=Fall Pluggy para planilha
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+User=fall
+Group=fall
+WorkingDirectory=/opt/fall
+EnvironmentFile=/etc/fall/sheets.env
+Environment=PYTHONUNBUFFERED=1
+Environment=PYTHONDONTWRITEBYTECODE=1
+ExecStart=/opt/fall/.venv/bin/fall-sheet-run
+TimeoutStartSec=15min
+TimeoutStopSec=30s
+KillMode=control-group
+Restart=no
+UMask=0077
+StateDirectory=fall
+StateDirectoryMode=0700
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+ReadWritePaths=/var/lib/fall

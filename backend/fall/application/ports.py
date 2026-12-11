@@ -2,6 +2,7 @@
 
 from dataclasses import dataclass, field
 from datetime import datetime
+from decimal import Decimal
 from typing import Protocol, TypeVar
 from uuid import UUID
 
@@ -59,3 +60,62 @@ class ProviderItemReader(Protocol):
     """Consulta um item externo conhecido sem expor o payload ao caso de uso."""
 
     def get_item(self, item_id: UUID) -> ProviderItem: ...
+
+
+@dataclass(frozen=True, repr=False)
+class ProviderBankAccount:
+    id: UUID = field(repr=False)
+    type: str
+    name: str | None = field(repr=False)
+    currency_code: str
+
+
+@dataclass(frozen=True, repr=False)
+class ProviderBankTransaction:
+    id: UUID = field(repr=False)
+    account_id: UUID = field(repr=False)
+    date: str = field(repr=False)
+    status: str
+    type: str
+    description: str = field(repr=False)
+    currency_code: str
+    amount: Decimal = field(repr=False)
+
+
+class BankTransactionsReader(Protocol):
+    def list_accounts(self, item_id: UUID) -> tuple[ProviderBankAccount, ...]: ...
+
+    def list_transactions(
+        self, account_id: UUID
+    ) -> tuple[ProviderBankTransaction, ...]: ...
+
+
+@dataclass(frozen=True, repr=False)
+class ProviderLoan:
+    id: UUID
+    product_name: str
+    currency_code: str
+    contract_amount: Decimal | None
+    outstanding_balance: Decimal | None
+    due_date: str | None
+
+
+class LoansReader(Protocol):
+    def list_loans(self, item_id: UUID) -> tuple[ProviderLoan, ...]: ...
+
+
+@dataclass(frozen=True, repr=False)
+class ProviderInvestment:
+    id: UUID
+    type: str
+    subtype: str | None
+    status: str | None
+    currency_code: str | None
+    institution_name: str | None
+    amount_original: Decimal | None
+    balance: Decimal | None
+    reference_date: str | None
+
+
+class InvestmentsReader(Protocol):
+    def list_investments(self, item_id: UUID) -> tuple[ProviderInvestment, ...]: ...
