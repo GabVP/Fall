@@ -6,6 +6,7 @@ from pathlib import Path
 from uuid import UUID
 
 from fall.integrations.retry_wait import RetryDeferredError
+from fall.integrations.pluggy.errors import PluggyTransientError
 from fall.sheet_hook.private_files import locked_file, write_private_json
 from fall.sheet_hook.state import SheetHookStateError
 
@@ -53,11 +54,16 @@ class RetryGate:
                 raise RetryDeferredError(remaining)
             try:
                 yield remaining
-            except RetryDeferredError as error:
-                if error.retry_after_seconds is not None:
+            except (RetryDeferredError, PluggyTransientError) as error:
+                deferred = (
+                    error
+                    if isinstance(error, RetryDeferredError)
+                    else RetryDeferredError(error.retry_after_seconds)
+                )
+                if deferred.retry_after_seconds is not None:
                     try:
                         until = datetime.now(UTC) + timedelta(
-                            seconds=error.retry_after_seconds
+                            seconds=deferred.retry_after_seconds
                         )
                     except OverflowError:
                         until = datetime.max.replace(tzinfo=UTC)
@@ -70,4 +76,6 @@ class RetryGate:
                         raise SheetHookStateError(
                             "Não foi possível preservar o prazo de retomada; confira a operação antes de repetir."
                         ) from None
+                    if isinstance(error, PluggyTransientError):
+                        raise deferred from None
                 raise

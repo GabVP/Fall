@@ -1,8 +1,6 @@
 import math
 import re
 from collections.abc import Mapping, Sequence
-from datetime import UTC, datetime
-from email.utils import parsedate_to_datetime
 from pathlib import Path
 from random import uniform
 from typing import Protocol
@@ -12,9 +10,17 @@ from google.auth.exceptions import GoogleAuthError
 from google.auth.transport.requests import AuthorizedSession
 from google.oauth2 import service_account
 from requests import ConnectionError, RequestException, Timeout
+from requests.exceptions import SSLError
 
 from fall.application.sheet_publication import SheetValueWrite
-from fall.integrations.retry_wait import wait_for_retry
+from fall.integrations.retry_wait import RetryDeferredError, wait_for_retry
+from fall.integrations.google_sheets.transport import (
+    TRANSIENT_STATUSES,
+    AuthenticationTransientError,
+    ControlledAuthRequest,
+    SheetsApiError,
+    retry_after_seconds,
+)
 
 
 _SHEETS_SCOPE = "https://www.googleapis.com/auth/spreadsheets"
@@ -28,10 +34,6 @@ _WRITE_AREAS = {
 }
 
 
-class SheetsApiError(RuntimeError):
-    pass
-
-
 class GoogleSheetsAdapter:
     def __init__(
         self,
@@ -41,14 +43,23 @@ class GoogleSheetsAdapter:
         retry_wait_limit_seconds: float = 60,
     ) -> None:
         self._session = session
+        self._auth_request: ControlledAuthRequest | None = None
         self._retry_wait_limit_seconds = retry_wait_limit_seconds
         if self._session is None:
             try:
                 credentials = service_account.Credentials.from_service_account_file(
                     str(service_account_file), scopes=(_SHEETS_SCOPE,)
                 )
-                self._session = AuthorizedSession(credentials, max_refresh_attempts=0)
+                self._auth_request = ControlledAuthRequest()
+                self._session = AuthorizedSession(
+                    credentials,
+                    max_refresh_attempts=0,
+                    refresh_timeout=20,
+                    auth_request=self._auth_request,
+                )
             except (GoogleAuthError, KeyError, OSError, TypeError, ValueError):
+                if self._auth_request is not None:
+                    self._auth_request.close()
                 raise SheetsApiError(
                     "A credencial de serviço Google é inválida ou não pode ser lida."
                 ) from None
@@ -105,9 +116,13 @@ class GoogleSheetsAdapter:
         self._response_body(response)
 
     def close(self) -> None:
-        close = getattr(self._session, "close", None)
-        if callable(close):
-            close()
+        try:
+            close = getattr(self._session, "close", None)
+            if callable(close):
+                close()
+        finally:
+            if self._auth_request is not None:
+                self._auth_request.close()
 
     def _sheet_id(self, spreadsheet_id: str, sheet_name: str) -> int:
         url = f"{_API_BASE_URL}/{quote(spreadsheet_id, safe='')}"
@@ -140,13 +155,21 @@ class GoogleSheetsAdapter:
             retry_after = 0.0
             try:
                 response = getattr(self._session, method)(url, **kwargs)
+            except AuthenticationTransientError as error:
+                retry_after = error.retry_after_seconds
+            except SSLError:
+                raise SheetsApiError(
+                    "A conexão TLS da Google Sheets API foi recusada."
+                ) from None
             except (ConnectionError, Timeout):
                 pass
             else:
-                if response.status_code not in {429, 500, 502, 503, 504}:
+                if response.status_code not in TRANSIENT_STATUSES:
                     return response
-                retry_after = _retry_after(response.headers.get("Retry-After"))
+                retry_after = retry_after_seconds(response.headers.get("Retry-After"))
             if attempt == 2:
+                if retry_after > 0:
+                    raise RetryDeferredError(retry_after)
                 raise SheetsApiError(
                     "A Google Sheets API permaneceu temporariamente indisponível."
                 )
@@ -194,26 +217,6 @@ class SheetsSession(Protocol):
     def post(
         self, url: str, *, json: dict[str, object], timeout: float
     ) -> SheetsResponse: ...
-
-
-def _retry_after(value: str | None) -> float:
-    if value is None:
-        return 0.0
-    try:
-        seconds = float(value)
-        if math.isfinite(seconds):
-            return max(0.0, seconds)
-    except ValueError:
-        pass
-    try:
-        instant = parsedate_to_datetime(value)
-        if instant.tzinfo is None:
-            instant = instant.replace(tzinfo=UTC)
-        return max(0.0, (instant - datetime.now(UTC)).total_seconds())
-    except (TypeError, ValueError, OverflowError):
-        raise SheetsApiError(
-            "A Google Sheets API retornou Retry-After inválido."
-        ) from None
 
 
 def _update_cells_request(item: SheetValueWrite, sheet_id: int) -> dict[str, object]:
