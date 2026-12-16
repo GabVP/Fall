@@ -209,14 +209,22 @@ def execute_area(
     lock_timeout: int,
 ) -> dict[str, int]:
     state = JsonSheetHookState(
-        area.settings.state_file, area=area.name, lock_timeout_seconds=lock_timeout
+        area.settings.state_file,
+        area=area.name,
+        lock_timeout_seconds=lock_timeout,
+        transactions_from_date=area.settings.transactions_from_date,
     )
     if area.name == "loans":
         sync = LoansSheetSync(pluggy, sheets, state, area.labels)
     elif area.name == "investments":
         sync = InvestmentsSheetSync(pluggy, sheets, state, area.labels)
     else:
-        sync = BankTransactionsSheetSync(pluggy, sheets, state)
+        sync = BankTransactionsSheetSync(
+            pluggy,
+            sheets,
+            state,
+            transactions_from_date=area.settings.transactions_from_date,
+        )
     result = sync.run(
         item_id=area.settings.item_id,
         spreadsheet_id=area.settings.spreadsheet_id,

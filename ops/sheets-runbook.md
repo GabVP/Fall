@@ -11,6 +11,10 @@ O serviço usa `/opt/fall`, usuário/grupo `fall`, segredos e confirmações em 
 
 ## Checagem e primeira publicação
 
+Para limitar a carga inicial de lançamentos, configure `FALL_SHEETS_TRANSACTIONS_FROM_DATE` em `AAAA-MM-DD`. A data é inclusiva e usa o dia civil de Brasília da transação, como a coluna Data. O corte é fixo, aplica-se aos comandos individual e conjunto e não altera empréstimos ou investimentos. Variável vazia mantém o histórico integral. Confira a quantidade selecionada, a capacidade e os registros manuais antes da primeira carga.
+
+O estado de lançamentos com data inicial usa versão 3 e guarda o corte. Alterar ou remover essa configuração depois da primeira reserva/publicação interrompe a operação; um estado antigo sem corte também não é adotado silenciosamente. Preserve planilha e estados e concilie antes de migrar o período. Código anterior sem suporte ao corte rejeita o estado de versão 3. Estados sem corte e das outras áreas continuam em versão 2.
+
 Execute os comandos com o mesmo usuário, diretório e variáveis do serviço, carregando-as por meio seguro na sessão administrativa, sem registrar valores ou passá-los em argumentos. Evite exibir o ambiente do processo ou publicar o JSON do estado em tickets.
 
 ```sh
