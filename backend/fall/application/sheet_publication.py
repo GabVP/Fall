@@ -90,6 +90,18 @@ class SheetPublicationResult:
     rows_written: int
 
 
+def sheet_row_fingerprint(row: Sequence[object], layout: SheetLayout) -> str:
+    cells = list(row) + [""] * (len(layout.headers) - len(row))
+    values = [cells[index] for index in layout.owned_columns]
+    for index, value in enumerate(values):
+        if type(value) in (int, float):
+            values[index] = float(value)
+    encoded = json.dumps(
+        values, ensure_ascii=False, separators=(",", ":"), allow_nan=False
+    )
+    return sha256(encoded.encode("utf-8")).hexdigest()
+
+
 class ManagedSheetPublisher:
     def __init__(
         self, sheet: SheetGateway, state: SheetHookState, layout: SheetLayout
@@ -206,7 +218,7 @@ class ManagedSheetPublisher:
                     for index, value in enumerate(record.values)
                 )
                 resolved_record = replace(record, values=values)
-                fingerprint = self._fingerprint(values)
+                fingerprint = sheet_row_fingerprint(values, layout)
                 if (
                     managed_row.pending_fingerprint is not None
                     and managed_row.pending_fingerprint != fingerprint
@@ -292,17 +304,6 @@ class ManagedSheetPublisher:
                 "Os cabeçalhos diferem do mapeamento aprovado; nenhuma linha foi escrita."
             )
 
-    def _fingerprint(self, row: Sequence[object]) -> str:
-        cells = list(row) + [""] * (len(self._layout.headers) - len(row))
-        values = [cells[index] for index in self._layout.owned_columns]
-        for index, value in enumerate(values):
-            if type(value) in (int, float):
-                values[index] = float(value)
-        encoded = json.dumps(
-            values, ensure_ascii=False, separators=(",", ":"), allow_nan=False
-        )
-        return sha256(encoded.encode("utf-8")).hexdigest()
-
     def _verify_managed_rows(
         self,
         rows: Sequence[Sequence[object]],
@@ -314,7 +315,7 @@ class ManagedSheetPublisher:
             if not any(value not in (None, "") for value in row):
                 if managed.published_fingerprint is None:
                     continue
-            elif self._fingerprint(row) in {
+            elif sheet_row_fingerprint(row, self._layout) in {
                 managed.published_fingerprint,
                 managed.pending_fingerprint,
             }:
@@ -339,7 +340,7 @@ class ManagedSheetPublisher:
         for offset, row in enumerate(rows):
             if not any(value not in (None, "") for value in row):
                 continue
-            authorized_rows = owners.get(self._fingerprint(row))
+            authorized_rows = owners.get(sheet_row_fingerprint(row, self._layout))
             if (
                 authorized_rows is not None
                 and self._layout.first_row + offset not in authorized_rows
