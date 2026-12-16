@@ -231,7 +231,7 @@ class ManagedSheetPublisher:
                 )
                 resolved.append(resolved_record)
 
-            self._verify_unique_fingerprints(existing_rows, row_mapping)
+            self._verify_fingerprint_locations(existing_rows, row_mapping)
             current_rows = self._sheet.read_values(spreadsheet_id, layout.read_range)
             if current_rows != existing_rows:
                 raise SheetHookError(
@@ -279,7 +279,7 @@ class ManagedSheetPublisher:
             self._verify_headers(spreadsheet_id)
             rows = self._sheet.read_values(spreadsheet_id, self._layout.read_range)
             self._verify_managed_rows(rows, mapping or {})
-            self._verify_unique_fingerprints(rows, mapping or {})
+            self._verify_fingerprint_locations(rows, mapping or {})
 
     def _verify_headers(self, spreadsheet_id: str) -> None:
         layout = self._layout
@@ -323,30 +323,27 @@ class ManagedSheetPublisher:
                 "Uma linha gerida foi alterada ou deslocada; conciliação necessária."
             )
 
-    def _verify_unique_fingerprints(
+    def _verify_fingerprint_locations(
         self,
         rows: Sequence[Sequence[object]],
         mapping: Mapping[tuple[UUID, UUID], ManagedSheetRow],
     ) -> None:
-        owners: dict[str, int] = {}
+        owners: dict[str, set[int]] = {}
         for managed in mapping.values():
             for fingerprint in (
                 managed.published_fingerprint,
                 managed.pending_fingerprint,
             ):
-                if (
-                    fingerprint is not None
-                    and owners.setdefault(fingerprint, managed.row_number)
-                    != managed.row_number
-                ):
-                    raise SheetHookError(
-                        "Linhas geridas indistinguíveis; conciliação necessária."
-                    )
+                if fingerprint is not None:
+                    owners.setdefault(fingerprint, set()).add(managed.row_number)
         for offset, row in enumerate(rows):
             if not any(value not in (None, "") for value in row):
                 continue
-            owner = owners.get(self._fingerprint(row))
-            if owner is not None and owner != self._layout.first_row + offset:
+            authorized_rows = owners.get(self._fingerprint(row))
+            if (
+                authorized_rows is not None
+                and self._layout.first_row + offset not in authorized_rows
+            ):
                 raise SheetHookError(
                     "Uma linha gerida foi deslocada ou duplicada; conciliação necessária."
                 )
