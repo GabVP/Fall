@@ -748,6 +748,7 @@ class PluggyAdapter(
                     source=source,
                     resource_type=resource_type,
                     reason=reason,
+                    declared_available=status == "AVAILABLE",
                 )
             )
 
@@ -781,7 +782,11 @@ class PluggyAdapter(
                             reason=AvailabilityReason.NOT_PROVIDED,
                         )
 
-        return (*product_evidence.values(), *resource_evidence)
+        return tuple(
+            dict.fromkeys(
+                (*product_evidence.values(), *product_warnings, *resource_evidence)
+            )
+        )
 
     def _get_open_finance_resources(
         self, item_id: UUID, api_key: str, item: Mapping[str, object]

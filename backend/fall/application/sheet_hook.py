@@ -56,10 +56,16 @@ class _NormalizedTransaction:
 
 class BankTransactionsSheetSync:
     def __init__(
-        self, source: BankTransactionsReader, sheet: SheetGateway, state: SheetHookState
+        self,
+        source: BankTransactionsReader,
+        sheet: SheetGateway,
+        state: SheetHookState,
+        *,
+        transactions_from_date: date | None = None,
     ) -> None:
         self._source = source
         self._publisher = ManagedSheetPublisher(sheet, state, BANK_LAYOUT)
+        self._transactions_from_date = transactions_from_date
 
     def run(
         self,
@@ -96,6 +102,11 @@ class BankTransactionsSheetSync:
     def _read_eligible_transactions(
         self, item_id: UUID
     ) -> tuple[_NormalizedTransaction, ...]:
+        first_sheet_date = (
+            (self._transactions_from_date - _SHEETS_EPOCH).days
+            if self._transactions_from_date is not None
+            else None
+        )
         normalized: dict[tuple[UUID, UUID], _NormalizedTransaction] = {}
         for account in self._source.list_accounts(item_id):
             if (
@@ -132,7 +143,12 @@ class BankTransactionsSheetSync:
                 normalized[key] = normalized_transaction
         return tuple(
             sorted(
-                normalized.values(),
+                (
+                    transaction
+                    for transaction in normalized.values()
+                    if first_sheet_date is None
+                    or transaction.sheet_date >= first_sheet_date
+                ),
                 key=lambda transaction: (
                     transaction.sheet_date,
                     transaction.account_name.casefold(),

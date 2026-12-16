@@ -100,6 +100,7 @@ def _preflight(
             area.settings.state_file,
             area=area.name,
             lock_timeout_seconds=config.lock_timeout,
+            transactions_from_date=area.settings.transactions_from_date,
         )
         if local:
             with state.locked():

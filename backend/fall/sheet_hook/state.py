@@ -2,7 +2,7 @@ import json
 import re
 from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
-from datetime import datetime
+from datetime import date, datetime
 from pathlib import Path
 from typing import Any
 from uuid import UUID
@@ -25,6 +25,7 @@ class JsonSheetHookState:
         *,
         area: str = "bank_transactions",
         lock_timeout_seconds: float = 30,
+        transactions_from_date: date | None = None,
     ) -> None:
         if not path.is_absolute():
             raise SheetHookStateError(
@@ -42,6 +43,16 @@ class JsonSheetHookState:
             raise SheetHookStateError("A área do estado é inválida.")
         self._area = area
         self._first_row, self._last_row, self._identity_fields = areas[area]
+        if transactions_from_date is not None and (
+            area != "bank_transactions" or type(transactions_from_date) is not date
+        ):
+            raise SheetHookStateError("A data inicial é válida somente para lançamentos.")
+        self._transactions_from_date = (
+            transactions_from_date.isoformat()
+            if transactions_from_date is not None
+            else None
+        )
+        self._version = 3 if transactions_from_date is not None else 2
 
     @contextmanager
     def locked(self) -> Iterator[None]:
@@ -69,7 +80,7 @@ class JsonSheetHookState:
         if (
             not isinstance(raw, dict)
             or type(raw.get("version")) is not int
-            or raw.get("version") != 2
+            or raw.get("version") not in (2, 3)
         ):
             raise SheetHookStateError(
                 "O estado não tem verificações de integridade compatíveis; "
@@ -84,6 +95,14 @@ class JsonSheetHookState:
         if raw.get("area", "bank_transactions") != self._area:
             raise SheetHookStateError(
                 "A área difere do estado existente; use um arquivo separado."
+            )
+        if (
+            raw.get("version") != self._version
+            or raw.get("transactions_from_date") != self._transactions_from_date
+        ):
+            raise SheetHookStateError(
+                "A data inicial difere do estado existente; preserve os arquivos "
+                "e concilie antes de alterar o período."
             )
         if raw.get("reconciled") is not True or not isinstance(raw.get("rows"), list):
             raise SheetHookStateError(
@@ -150,7 +169,12 @@ class JsonSheetHookState:
         rows: Mapping[tuple[UUID, UUID], ManagedSheetRow],
     ) -> None:
         data = {
-            "version": 2,
+            "version": self._version,
+            **(
+                {"transactions_from_date": self._transactions_from_date}
+                if self._transactions_from_date is not None
+                else {}
+            ),
             "area": self._area,
             "spreadsheet_id": spreadsheet_id,
             "item_id": str(item_id),

@@ -11,6 +11,10 @@ O serviço usa `/opt/fall`, usuário/grupo `fall`, segredos e confirmações em 
 
 ## Checagem e primeira publicação
 
+Para limitar a carga inicial de lançamentos, configure `FALL_SHEETS_TRANSACTIONS_FROM_DATE` em `AAAA-MM-DD`. A data é inclusiva e usa o dia civil de Brasília da transação, como a coluna Data. O corte é fixo, aplica-se aos comandos individual e conjunto e não altera empréstimos ou investimentos. Variável vazia mantém o histórico integral. Confira a quantidade selecionada, a capacidade e os registros manuais antes da primeira carga.
+
+O estado de lançamentos com data inicial usa versão 3 e guarda o corte. Alterar ou remover essa configuração depois da primeira reserva/publicação interrompe a operação; um estado antigo sem corte também não é adotado silenciosamente. Preserve planilha e estados e concilie antes de migrar o período. Código anterior sem suporte ao corte rejeita o estado de versão 3. Estados sem corte e das outras áreas continuam em versão 2.
+
 Execute os comandos com o mesmo usuário, diretório e variáveis do serviço, carregando-as por meio seguro na sessão administrativa, sem registrar valores ou passá-los em argumentos. Evite exibir o ambiente do processo ou publicar o JSON do estado em tickets.
 
 ```sh
@@ -22,6 +26,8 @@ Execute os comandos com o mesmo usuário, diretório e variáveis do serviço, c
 O check local não usa rede: valida configuração, chave Google, caminhos, registro operacional e estados. Pode criar diretórios/locks, mas não altera JSON de estado nem células; informa tempo restante se já houver prazo de retomada. O check conectado consulta disponibilidade, cabeçalhos e conteúdo necessário à integridade, sem publicar dados financeiros; se o provedor pedir espera longa, persiste apenas essa barreira operacional compartilhada, preservando os resultados financeiros anteriores. A primeira publicação exige confirmação de backup e conciliação também para uma área cujo estado ainda não exista. Sem confirmação, o check aponta a pendência; não use a variável para dispensar a conferência humana.
 
 O comando conjunto valida todos os produtos selecionados e os destinos antes da primeira escrita. Produto não fornecido, não coletado, pendente ou com falha impede a publicação e é distinguido no campo sanitizado `availability_state`. Escolha áreas com base na cobertura real; lista vazia de dados não comprova ausência de produto. Não se inicia Widget, consentimento novo ou sincronização bancária forçada.
+
+Um recurso Open Finance declarado `AVAILABLE` informa o inventário autorizado; a prontidão ainda exige evidência de coleta concluída do produto. Quando essa evidência existe, o inventário declarado não a invalida. Recursos indisponíveis, estados desconhecidos, falhas e pendências de autorização continuam bloqueando a área. Avisos negativos de produto são preservados mesmo quando o item também informa coleta concluída.
 
 As áreas são publicadas sequencialmente, cada uma com seu próprio lote atômico; não há transação única entre todas as áreas. `run.json` registra área em publicação, áreas concluídas, contagens, horários e a última execução íntegra. Resultado `partial` indica que alguma área foi publicada ou que o resultado de um envio pode ser desconhecido. `incomplete` indica campos incompletos/omissões conservadoras, sem substituir a última execução íntegra. Saídas: 0 para conclusão íntegra/check aprovado; 1 para falha; 2 para execução com incompletude. `running` deixado no disco após encerramento do processo não comprova sucesso; a próxima execução registra o anterior como interrompido.
 

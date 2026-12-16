@@ -12,6 +12,7 @@ from fall.application.investment_sheet_hook import (
 from fall.application.loan_sheet_hook import LOAN_LAYOUT, LoansSheetSync
 from fall.application.resource_availability import (
     AvailabilityProduct,
+    AvailabilitySource,
     AvailabilityState,
     ProviderAvailabilityEvidence,
 )
@@ -178,10 +179,21 @@ def ensure_source_ready(
         summaries = [entry for entry in observations if entry.resource_type is None]
         if not summaries:
             raise SourceNotReadyError(AvailabilityState.NOT_COLLECTED)
+        observations = [
+            entry
+            for entry in observations
+            if not (
+                entry.declared_available
+                and entry.resource_type is not None
+                and entry.source is AvailabilitySource.OPEN_FINANCE_RESOURCES
+                and entry.state is AvailabilityState.NOT_COLLECTED
+            )
+        ]
         for state in (
             AvailabilityState.FAILED,
             AvailabilityState.PENDING_AUTHORIZATION,
             AvailabilityState.TEMPORARILY_UNAVAILABLE,
+            AvailabilityState.NOT_PROVIDED,
             AvailabilityState.NOT_COLLECTED,
         ):
             if any(entry.state == state for entry in observations):
@@ -197,14 +209,22 @@ def execute_area(
     lock_timeout: int,
 ) -> dict[str, int]:
     state = JsonSheetHookState(
-        area.settings.state_file, area=area.name, lock_timeout_seconds=lock_timeout
+        area.settings.state_file,
+        area=area.name,
+        lock_timeout_seconds=lock_timeout,
+        transactions_from_date=area.settings.transactions_from_date,
     )
     if area.name == "loans":
         sync = LoansSheetSync(pluggy, sheets, state, area.labels)
     elif area.name == "investments":
         sync = InvestmentsSheetSync(pluggy, sheets, state, area.labels)
     else:
-        sync = BankTransactionsSheetSync(pluggy, sheets, state)
+        sync = BankTransactionsSheetSync(
+            pluggy,
+            sheets,
+            state,
+            transactions_from_date=area.settings.transactions_from_date,
+        )
     result = sync.run(
         item_id=area.settings.item_id,
         spreadsheet_id=area.settings.spreadsheet_id,

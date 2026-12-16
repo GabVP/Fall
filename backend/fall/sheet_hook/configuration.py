@@ -1,6 +1,7 @@
 import os
 import re
 from dataclasses import dataclass, field
+from datetime import date
 from pathlib import Path
 from typing import Mapping
 from uuid import UUID
@@ -18,6 +19,7 @@ class SheetHookSettings:
     service_account_file: Path = field(repr=False)
     state_file: Path = field(repr=False)
     initial_reconciliation_confirmed: bool
+    transactions_from_date: date | None = None
 
 
 def load_sheet_hook_settings(
@@ -75,12 +77,26 @@ def load_sheet_hook_settings(
             "FALL_SHEETS_INITIAL_RECONCILIATION_CONFIRMED deve ser true ou false"
         )
 
+    transactions_from_date = None
+    if state_variable == "FALL_SHEETS_HOOK_STATE_FILE":
+        from_date_raw = values.get("FALL_SHEETS_TRANSACTIONS_FROM_DATE", "").strip()
+        if from_date_raw:
+            try:
+                transactions_from_date = date.fromisoformat(from_date_raw)
+                if transactions_from_date.isoformat() != from_date_raw:
+                    raise ValueError
+            except ValueError:
+                raise ConfigurationError(
+                    "FALL_SHEETS_TRANSACTIONS_FROM_DATE deve usar uma data válida em AAAA-MM-DD"
+                ) from None
+
     return SheetHookSettings(
         item_id=item_id,
         spreadsheet_id=spreadsheet_id,
         service_account_file=service_account_file,
         state_file=state_file,
         initial_reconciliation_confirmed=reconciliation_raw == "true",
+        transactions_from_date=transactions_from_date,
     )
 
 
