@@ -114,6 +114,7 @@ class ProviderAvailabilityEvidence:
     source: AvailabilitySource
     resource_type: str | None = None
     reason: AvailabilityReason | None = None
+    declared_available: bool = False
 
 
 class ProviderAvailabilityReader(Protocol):
